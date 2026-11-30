@@ -209,6 +209,13 @@
       "base_tree": "e5ff93020dd4ed33b80d9df9a235d1945c676a0d"
     },
     {
+      "name": "interrogate",
+      "source": "cursor/plugins",
+      "url": "https://github.com/cursor/plugins.git",
+      "path": "pstack/skills/interrogate/SKILL.md",
+      "base_tree": "3a49e73a4ffd56f682288dd145be9345bfec7434"
+    },
+    {
       "name": "lark-doc",
       "source": "larksuite/cli",
       "url": "https://github.com/larksuite/cli.git",
