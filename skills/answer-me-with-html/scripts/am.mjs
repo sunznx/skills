@@ -30,7 +30,7 @@ var init_temml = __esm({
 
 // src/cli.js
 import { parseArgs } from "node:util";
-import { readFileSync as readFileSync11, writeFileSync as writeFileSync8, mkdirSync as mkdirSync6, existsSync as existsSync8, rmSync as rmSync7, statSync as statSync7, chmodSync as chmodSync2, openSync as openSync2, closeSync as closeSync2 } from "node:fs";
+import { readFileSync as readFileSync11, writeFileSync as writeFileSync8, mkdirSync as mkdirSync6, existsSync as existsSync8, rmSync as rmSync7, statSync as statSync7, chmodSync as chmodSync2, openSync as openSync2, closeSync as closeSync2, accessSync } from "node:fs";
 
 // src/assets.js
 var VERSION = "0.6.4";
@@ -15717,12 +15717,67 @@ function stamp(d) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
+function omarchyLauncher(env) {
+  const legacyBin = join14(homedir(), ".local/share/omarchy/bin");
+  const path = env.PATH ?? "/usr/bin:/bin";
+  for (const dir of [...path.split(":").filter(Boolean), legacyBin]) {
+    const launcher = resolve8(dir, "omarchy-launch-browser");
+    try {
+      accessSync(launcher, fsConstants.X_OK);
+      if (!statSync7(launcher).isFile()) continue;
+    } catch {
+      continue;
+    }
+    if (dir === legacyBin) env.PATH = `${path}:${legacyBin}`;
+    return launcher;
+  }
+  return null;
+}
+function recoverOmarchySession(env) {
+  if (env.WAYLAND_DISPLAY && env.XDG_RUNTIME_DIR && env.HYPRLAND_INSTANCE_SIGNATURE) return;
+  const runtime = `/run/user/${process.getuid()}`;
+  if (!env.XDG_RUNTIME_DIR && existsSync8(join14(runtime, "bus"))) env.XDG_RUNTIME_DIR = runtime;
+  const session = spawnSync3("systemctl", ["--user", "show-environment"], {
+    env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2e3,
+  });
+  if (session.status !== 0) return;
+  const allowed = new Set([
+    "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
+  ]);
+  // These session values are plain assignments. Never source the user-manager output.
+  for (const line of session.stdout.split("\n")) {
+    const separator = line.indexOf("=");
+    if (separator < 0) continue;
+    const name = line.slice(0, separator);
+    if (allowed.has(name)) env[name] ||= line.slice(separator + 1);
+  }
+}
 function openFile(file) {
   const [cmd, args] = process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", file]] : ["xdg-open", [file]];
-  const result = spawnSync3(cmd, args, { stdio: "ignore", timeout: 1e4 });
+  const env = { ...process.env };
+  const options = { env, stdio: "ignore", timeout: 1e4 };
+  const reason = (result) => result.error?.message ?? result.signal ?? `exit status ${result.status}`;
+  const launcher = process.platform === "linux" ? omarchyLauncher(env) : null;
+  let omarchyFailure = "";
+  if (launcher) {
+    recoverOmarchySession(env);
+    if (env.WAYLAND_DISPLAY) {
+      const result = spawnSync3(launcher, [pathToFileURL(file).href], options);
+      if (result.status === 0) return;
+      if (result.error?.code === "ETIMEDOUT" || result.signal) {
+        process.stderr.write(`! Could not open ${file}: omarchy-launch-browser: ${reason(result)}\n`);
+        return;
+      }
+      omarchyFailure = `omarchy-launch-browser: ${reason(result)}; `;
+    } else {
+      omarchyFailure = "no Omarchy Wayland session available; ";
+    }
+  }
+  const result = spawnSync3(cmd, args, options);
   if (result.error || result.status !== 0) {
-    const reason = result.error?.message ?? `exit status ${result.status}`;
-    process.stderr.write(`! Could not open ${file}: ${reason}\n`);
+    process.stderr.write(`! Could not open ${file}: ${omarchyFailure}${reason(result)}\n`);
   }
 }
 
