@@ -230,6 +230,13 @@
       "base_tree": "6b1c0df2a409162ec5b6a8ab65e2e80fed79903e"
     },
     {
+      "name": "meegle",
+      "source": "larksuite/meegle-cli",
+      "url": "https://github.com/larksuite/meegle-cli.git",
+      "path": "skills/meegle/SKILL.md",
+      "base_tree": "590804b32a4b134a7d275ca0ade044c3f1f564c5"
+    },
+    {
       "name": "obsidian-simple-mind-map",
       "managed": false,
       "note": "本地维护，暂无外部 Git 来源"
