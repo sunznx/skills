@@ -38,12 +38,13 @@ Look at the current repo to understand its starting state. Read whatever exists;
 - the selected `<PLAN_DIR>`: check existing `spec.md`, `tickets/`, and `wayfinder/` artifacts
 - Is the `triage` skill installed? (a `triage` skill folder alongside this one, or `triage` in your available skills.) This decides whether remote label creation is needed. The local label mapping is always available to `to-spec` and `to-tickets`.
 - Monorepo signals: a `pnpm-workspace.yaml`, a `workspaces` field in `package.json`, or a populated `packages/*` with its own `src/`. These are present only in a genuinely large multi-package repo; their absence means single-context, which is almost every repo.
+- [Bounded contexts](https://martinfowler.com/bliki/BoundedContext.html), in the DDD sense. Almost every repo has just one.
 
 ### 2. Present findings and ask
 
 Summarise what's present and what's missing. Then take the sections in order. One section, one answer, then the next.
 
-Lead each section with the recommended answer so the user can accept it in a word. Give a one-line explainer only when the choice genuinely branches; skip the section entirely when exploration already settled it (Section B when `triage` isn't installed, Section C when there's no monorepo).
+Lead each section with the recommended answer so the user can accept it in a word. Give a one-line explainer only when the choice genuinely branches; skip the section entirely when exploration already settled it (Section B when `triage` isn't installed, Section C when there's only one bounded context).
 
 **Section A: Issue tracker.**
 
@@ -70,7 +71,7 @@ The defaults are the five canonical roles, each label string equal to its name: 
 
 **Section C: Domain docs.** Keep an existing layout. Otherwise default to **single-context**: root glossaries and new ADRs in `.planning/adr/`. `GLOSSARY.md` and `GLOSSARY.zh-CN.md` can coexist as a pair. Read existing project ADRs too. Write the layout without asking when there is no layout choice to make.
 
-Offer a new **multi-context** layout only when exploration found monorepo signals. Confirm the layout with the user. `GLOSSARY-MAP.md` remains the root index; each context can have the same glossary pair.
+Offer a new **multi-context** layout only when exploration found several bounded contexts. Confirm the layout with the user. `GLOSSARY-MAP.md` remains the root index; each context can have the same glossary pair.
 
 ### 3. Confirm and edit
 
@@ -114,6 +115,8 @@ Read and follow the same-directory [AGENTS.md](AGENTS.md).
 
 Before changing code, read [lint.md](.planning/lint.md). Read the rules that apply from `.planning/lint/README.md` if it exists, and run their checks after editing. Use `retro-lint` when turning retrospective findings into automated checks.
 ```
+
+On GitLab, end the `### Issue tracker` summary with: "Write merge request (MR) descriptions with the `pr` skill."
 
 Include the label mapping and its pointer even without `triage`; preserve any existing custom mapping.
 

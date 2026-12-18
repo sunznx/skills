@@ -18,14 +18,14 @@
       "source": "QingYunA/answer-me-with-html",
       "url": "https://github.com/QingYunA/answer-me-with-html.git",
       "path": "skills/answer-me-with-html/SKILL.md",
-      "base_tree": "e7a5de9709207c576585778ca4e430ff0b5d20a8"
+      "base_tree": "d9cb0a0fd677e643e04097cf323c26d4dcbec994"
     },
     {
       "name": "archify",
       "source": "tt-a1i/archify",
       "url": "https://github.com/tt-a1i/archify.git",
       "path": "archify/SKILL.md",
-      "base_tree": "e91df37318f9adec8b39150a2738beb4cd22bad5"
+      "base_tree": "daf4c4b8f234956f3fe267b5063780040e1e1c00"
     },
     {
       "name": "background-agent-jobs",
@@ -49,7 +49,7 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/code-review/SKILL.md",
-      "base_tree": "a8ef561571acbb611de8ff19ba6da75b197c63a8"
+      "base_tree": "a9a6c457e738cf5761263878fb5a85c80b464b62"
     },
     {
       "name": "codebase-design",
@@ -90,7 +90,7 @@
       "source": "cathrynlavery/diagram-design",
       "url": "https://github.com/cathrynlavery/diagram-design.git",
       "path": "skills/diagram-design/SKILL.md",
-      "base_tree": "f337988b404562c52254397c65dd49455c1398fb"
+      "base_tree": "e310ac9ff4e3ebc4bbf9c3be9d974105df9e71ba"
     },
     {
       "name": "documd-visuals",
@@ -104,14 +104,14 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/domain-modeling/SKILL.md",
-      "base_tree": "db8ef024fb9a7b2022d57289359ae96cff0d8483"
+      "base_tree": "6e2e1a485c9806f700102f7da1a5b0fa8a851dda"
     },
     {
       "name": "ego-browser",
       "source": "citrolabs/ego-lite",
       "url": "https://github.com/citrolabs/ego-lite.git",
       "path": "skills/ego-browser/SKILL.md",
-      "base_tree": "7c886b39720f07b1d6a6f5834aee41356a316e5d",
+      "base_tree": "cb90c1900b94fcd0b7d76d87714707699d4d9663",
       "deploy": false
     },
     {
@@ -145,21 +145,21 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/productivity/grilling/SKILL.md",
-      "base_tree": "f551b6e0d219fdda0b6abf277f8f915b3127d1e9"
+      "base_tree": "0c1baffd5df8c711b6cb2c68948d671fbfa745fb"
     },
     {
       "name": "grow-me",
       "source": "Trunks820/grow-me",
       "url": "https://github.com/Trunks820/grow-me.git",
       "path": "SKILL.md",
-      "base_tree": "efdc802589eb4a162cffd3762e01b101d31dadea"
+      "base_tree": "3aa49c228a70ca69c41a9adeec63577584778ed4"
     },
     {
       "name": "handoff",
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/productivity/handoff/SKILL.md",
-      "base_tree": "ce24892bd2d4b9e7fd5ac9b95c03175e18bef388"
+      "base_tree": "44fecd2acde867438e5373f50921487af6313a83"
     },
     {
       "name": "herdr-new-agent",
@@ -185,21 +185,21 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/implement/SKILL.md",
-      "base_tree": "4804b466ab26c9b9d8d42917547db133d1f20a9f"
+      "base_tree": "13f634ff0bde6f39cc7dc02bd775e9b685b70178"
     },
     {
       "name": "implement-spec",
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/implement-spec/SKILL.md",
-      "base_tree": "407c196f5c88af53c71efc8f31ee37c02dbb12e7"
+      "base_tree": "6f66ee87766755135eb224aa763bfdd1ab8d6474"
     },
     {
       "name": "improve-codebase-architecture",
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/improve-codebase-architecture/SKILL.md",
-      "base_tree": "587147dd230da299cc5e84971cb0a33f6676f8a6"
+      "base_tree": "613f044467ff738b3478f4bf1cdd876f34db7f74"
     },
     {
       "name": "in-your-own-words",
@@ -220,7 +220,7 @@
       "source": "larksuite/cli",
       "url": "https://github.com/larksuite/cli.git",
       "path": "skills/lark-doc/SKILL.md",
-      "base_tree": "b09131fb8e94a775f821789cea36ea99c7cdda45"
+      "base_tree": "8b98c5aabdfdaf9182e407872bfec8dfdb4ca04b"
     },
     {
       "name": "lark-shared",
@@ -246,7 +246,7 @@
       "source": "jackwener/opencli",
       "url": "https://github.com/jackwener/opencli.git",
       "path": "skills/opencli-adapter-author/SKILL.md",
-      "base_tree": "ab9b06d8b84ee38e9bbeb7b86b79a1158f198394"
+      "base_tree": "1b37c9e4b3cf82f647187d65b497849931d32e82"
     },
     {
       "name": "opencli-autofix",
@@ -260,21 +260,21 @@
       "source": "jackwener/opencli",
       "url": "https://github.com/jackwener/opencli.git",
       "path": "skills/opencli-browser/SKILL.md",
-      "base_tree": "86153768ecea9f6b39efe1411c2e6129f88b7c7d"
+      "base_tree": "f752c8f5702d3213fbf440ef62373c10a362d4fe"
     },
     {
       "name": "opencli-usage",
       "source": "jackwener/opencli",
       "url": "https://github.com/jackwener/opencli.git",
       "path": "skills/opencli-usage/SKILL.md",
-      "base_tree": "71d9fdf9bbcba7a44ebcef799bf07fffcbb72bd9"
+      "base_tree": "b98d76204bd463d16b035f001b296ce4031e0a4a"
     },
     {
       "name": "planning-with-files",
       "source": "OthmanAdi/planning-with-files",
       "url": "https://github.com/OthmanAdi/planning-with-files.git",
       "path": ".agents/skills/planning-with-files/SKILL.md",
-      "base_tree": "02e1177bbacdd4c3ea9898e73365927b52fad9ce",
+      "base_tree": "03bc786134d26f23f6c34cf85e8622554bc94a85",
       "deploy": false
     },
     {
@@ -282,7 +282,7 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/prototype/SKILL.md",
-      "base_tree": "e41d92e171f074a2b6887d8f6faca4a15c83d1ca"
+      "base_tree": "8772a89f74943327faafd692747b6cd778af7cca"
     },
     {
       "name": "pwf-artifact",
@@ -321,7 +321,7 @@
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/retro/SKILL.md",
       "ref": "main",
-      "base_tree": "335c1862a43da9d629abafdb79ca0c0de118be08"
+      "base_tree": "b7bdff12ff1cf78179978ea0d316cff643b0cbc7"
     },
     {
       "name": "retro-lint",
@@ -334,7 +334,7 @@
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/setup-matt-pocock-skills/SKILL.md",
       "ref": "main",
-      "base_tree": "b644b684781fd5baae57f6be000a180a4d4448d7"
+      "base_tree": "0b4c5caae7759a359178e2958ee89643864ab5c1"
     },
     {
       "name": "sharpen",
@@ -355,14 +355,14 @@
       "source": "warpdotdev/common-skills",
       "url": "https://github.com/warpdotdev/common-skills.git",
       "path": ".agents/skills/skill-doctor/SKILL.md",
-      "base_tree": "1a47ec1e7760ecdc287839b0a96e8c30d84b6c1e"
+      "base_tree": "d190888fba49125a7f1f097f6988d3e5d01c6bff"
     },
     {
       "name": "smart-search",
       "source": "jackwener/opencli",
       "url": "https://github.com/jackwener/opencli.git",
       "path": "skills/smart-search/SKILL.md",
-      "base_tree": "2d42a77425f4d8b740610e6d91c670ae76f5c47f"
+      "base_tree": "4541f6cf84fe48e280c8fa8ac43ee354859dd08b"
     },
     {
       "name": "software-factory",
@@ -388,7 +388,7 @@
       "source": "cursor/plugins",
       "url": "https://github.com/cursor/plugins.git",
       "path": "pstack/skills/statechart/SKILL.md",
-      "base_tree": "d3d60f78916e8c17a598c39738e45ab419603f06"
+      "base_tree": "19803d3f11ca9655b4b8ae0bc1a98df4fa0c52d4"
     },
     {
       "name": "sync-skills",
@@ -407,7 +407,7 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/productivity/teach/SKILL.md",
-      "base_tree": "3fd617b610e59acbb99644de1ef37e394ff53cd1"
+      "base_tree": "7ae07617979cbb2ad1a90bc4668c2f4f60538e30"
     },
     {
       "name": "technical-writing",
@@ -435,7 +435,7 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/to-tickets/SKILL.md",
-      "base_tree": "2dee20ad722a31c04ededf9f2d83842473573045"
+      "base_tree": "bf9012dd0781987ec693a52e3820f0dffc954824"
     },
     {
       "name": "triage",
@@ -485,7 +485,7 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/wayfinder/SKILL.md",
-      "base_tree": "25da74eadc3e388b2f2a2cc716f3d44b2fb9dfe0"
+      "base_tree": "d1a09107256c675ba10ad0947ca14f348e68accd"
     },
     {
       "name": "what-did-i-get-done",
@@ -499,7 +499,7 @@
       "source": "lycfyi/yskills",
       "url": "https://github.com/lycfyi/yskills.git",
       "path": "skills/whats-next/SKILL.md",
-      "base_tree": "39cf604a5515de61fd2e54c8f7c14dd1c3ee5961"
+      "base_tree": "6ee576cac179b1049065b1a4a83cb09d07959ad4"
     },
     {
       "name": "why",
@@ -513,7 +513,7 @@
       "source": "mattpocock/skills",
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/wizard/SKILL.md",
-      "base_tree": "e396d3ba97c723a78ffd350fb14a3c409137b306"
+      "base_tree": "911dd23e736b0e9446790281d29c69e4413c7113"
     },
     {
       "name": "writing-for-agents",

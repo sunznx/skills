@@ -13,7 +13,7 @@ The goal is the entire spec implemented on a single **integration branch**, with
 
 The tickets are not a list of steps. They are a **task graph** with blocking relationships between them. This means there is always a **frontier** of tickets which are ready to be grabbed.
 
-Start every subagent with a fresh context window.
+Delegate all hands-on work, including debugging, to subagents, each started with a fresh context window.
 
 Communication to and from subagents should be sparse. Communicate primarily through **context pointers**: to the spec, tickets, research notes, and previous commits. Don't duplicate information already available via pointers. Give every subagent the same `PLAN_ID`, the absolute `<PLAN_DIR>`, and `PWF_PLAN_ROOT` pointing to the project that owns the plan, even when it runs in a separate worktree. The orchestrator owns the shared planning files; workers report through their own ledgers or assigned files.
 
@@ -39,6 +39,6 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 7. Once all tickets are integrated, run the full test suite once on the integration branch and record the results. Use `/code-review` from the fixed point recorded in step 3 with the same `PLAN_ID` and `<PLAN_DIR>`. Fix the issues raised in a single fresh **implementer subagent**, integrate those fixes through step 5, and verify the affected behavior before completing review.
 
-8. If a draft PR exists, refresh its description, retain the tracker closing references, and mark it ready for review after checks and review pass. Report that tracker closure is pending merge. Otherwise, resolve each ticket the way the issue tracker closes work, updating local ticket files when they are the tracker, and report the integration branch.
+8. If a draft PR exists, refresh its description, retain the tracker closing references, post the review reports when authorized, and mark it ready for review after checks and review pass. Report that tracker closure is pending merge. Otherwise, resolve each ticket the way the issue tracker closes work, updating local ticket files when they are the tracker, and report the integration branch.
 
 9. Clean up only **implementer subagent** worktrees whose changes are integrated and whose working trees are clean. Preserve any unfinished worktree and report its path and remaining work.

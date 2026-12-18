@@ -11,6 +11,9 @@ import { dirname, resolve, relative, isAbsolute, extname, basename } from 'node:
 import { InputError, finish } from './model.mjs';
 import { chapters } from '../assets/topics.mjs';
 import { publicError } from '../assets/presentation.mjs';
+import { expectedDecisionsForTree, expectedSourceNodesForTree } from './render-chapter.mjs';
+import { hasHtmlDecisionContract, validateTask, taskDefinitions } from './validate-task.mjs';
+import { ideasCard } from './ideas.mjs';
 
 const requireValue = (ok, message, code = 409) => {
   if (!ok) throw new InputError(message, code);
@@ -72,12 +75,23 @@ export function validateDocument(
     [...tag.matchAll(/\sid\s*=\s*(["'])(.*?)\1/gi)].map(m => decode(m[2]))
   );
   requireValue(new Set(ids).size === ids.length, '文档有重复锚点', 422);
+  const hasDecisionContract = hasHtmlDecisionContract(content);
+  if (tree.core_ideas) {
+    const card = ideasCard(tree);
+    const ideas = html => taskDefinitions(html).filter(d => ['ideas', 'idea', 'idea-change'].includes(d.kind));
+    requireValue((!card || body.includes(card)) && JSON.stringify(ideas(content)) === JSON.stringify(ideas(card)),
+      '核心想法与冻结确认记录不一致，请重新组装', 422);
+  }
   const required = [
     'design-view',
     'plan-view',
     'acceptance-view',
     ...chapters(tree)
-      .filter(c => !partial || c.id === chapterId)
+      .filter(
+        c =>
+          (!partial || c.id === chapterId) &&
+          (c.nodes.length > 0 || hasDecisionContract)
+      )
       .map(c => c.anchor)
   ];
   requireValue(
@@ -122,12 +136,28 @@ export function validateDocument(
       422
     );
   }
+  if (tree.schema_version === 2 && hasDecisionContract) {
+    const allExpected = expectedDecisionsForTree(tree);
+    const requiredIds = partial
+      ? new Set(expectedDecisionsForTree(tree, { chapterId }).keys())
+      : new Set(allExpected.keys());
+    const requiredSources = expectedSourceNodesForTree(tree, {
+      chapterId: partial ? chapterId : null
+    });
+    const check = validateTask(content, {
+      expectedDecisions: allExpected,
+      requiredDecisionIds: requiredIds,
+      requiredSourceNodes: requiredSources,
+      decisionsOnly: true
+    });
+    requireValue(check.valid, check.errors.join('；'), 422);
+  }
   return content;
 }
 
 export class DocumentBridge {
-  constructor({ getTree, save, file, stop, onEvent = () => {} }) {
-    Object.assign(this, { getTree, save, file, stop, onEvent });
+  constructor({ getTree, save, file, stop, onEvent = () => {}, onChange = () => {} }) {
+    Object.assign(this, { getTree, save, file, stop, onEvent, onChange });
     this.waiters = new Set();
     this.sequence = 0;
     this.phase = 'idle';
@@ -199,6 +229,7 @@ export class DocumentBridge {
     this.updatedAt = Date.now();
     for (const waiter of [...this.waiters])
       if (this.sequence > waiter.after) waiter.done(this.status());
+    this.onChange();
   }
   onMutation() {
     if (this.getTree().status === 'active') {

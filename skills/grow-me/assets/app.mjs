@@ -1,7 +1,17 @@
 import { createDecisionTree } from './tree.mjs';
+import { createIdeaSheet } from './ideas.mjs';
 import { chapters, displayAnswer } from './topics.mjs';
 import { publicError, assistantConnection } from './presentation.mjs';
-import { isDeferred, isUnclear, isUnresolved, replacedQuestionIds, selectionValid } from './answers.mjs';
+import {
+  canRephrase,
+  isDeferred,
+  isReplaceableOnRephrase,
+  isUnclear,
+  isUnresolved,
+  replacedQuestionIds,
+  selectionValid,
+  supersededBy
+} from './answers.mjs';
 
 const card = document.querySelector('#card'),
   dialog = document.querySelector('#node-dialog'),
@@ -69,6 +79,8 @@ let state,
   draftsSaved = false,
   documentState = { phase: 'idle' },
   planRequested = false,
+  gapCheck = null,
+  reviewer = null,
   busy = false,
   waitingSince = null,
   documentSince = null,
@@ -98,8 +110,36 @@ const message = (text, error = false) => {
 };
 const view = createDecisionTree(document.querySelector('#decision-tree'), {
   onNode: openNode,
-  onFruit: openFruit
+  onFruit: openFruit,
+  onCameraChange: syncNotePosition
 });
+// Bake a deterministic warm paper-grain tile once on startup instead of running a live fullscreen SVG feTurbulence filter.
+(function bakePaperGrain() {
+  const host = document.querySelector('.paper-grain');
+  if (!host) return;
+  try {
+    const size = 128,
+      tile = document.createElement('canvas');
+    tile.width = tile.height = size;
+    const ctx = tile.getContext('2d');
+    if (!ctx) return;
+    const img = ctx.createImageData(size, size),
+      data = img.data;
+    let s = 3;
+    for (let i = 0; i < data.length; i += 4) {
+      s ^= s << 13;
+      s ^= s >>> 17;
+      s ^= s << 5;
+      const v = (s >>> 0) / 4294967295;
+      data[i] = 102;
+      data[i + 1] = 92;
+      data[i + 2] = 77;
+      data[i + 3] = Math.round(v * 23);
+    }
+    ctx.putImageData(img, 0, 0);
+    host.style.backgroundImage = `url(${tile.toDataURL('image/png')})`;
+  } catch {}
+})();
 // A visible, half-open question bud; branch geometry and the seeded renderer stay unchanged.
 document.querySelector('#tree-bud').innerHTML =
   `<g transform="scale(1.4)"><path d="M0 6 Q1 3 0 1" fill="none" stroke="#827d58" stroke-width=".9"/>
@@ -107,8 +147,13 @@ document.querySelector('#tree-bud').innerHTML =
 <path d="M0 5 C-5 3 -6 -1 -5 -4 C-2 -4 0 0 0 5Z" fill="#c9b78d" stroke="#8e7e5e" stroke-width=".7"/>
 <path d="M0 5 C5 3 6 -1 5 -4 C2 -4 0 0 0 5Z" fill="#e4d3ae" stroke="#8e7e5e" stroke-width=".7"/>
 <path d="M-3 4 Q0 7 3 4" fill="none" stroke="#898261" stroke-width=".8"/></g>`;
-const ready = n =>
-  n.depends_on.every(id => state.nodes.find(n => n.id === id)?.status === 'answered');
+const ready = n => {
+  const prereqs =
+    n.rephrases && !n.depends_on.includes(n.rephrases)
+      ? [...n.depends_on, n.rephrases]
+      : n.depends_on;
+  return prereqs.every(id => state.nodes.find(p => p.id === id)?.status === 'answered');
+};
 const valid = (n, a) => ready(n) && selectionValid(n, a);
 const openQuestions = () =>
   state.nodes.filter(n => n.round === state.current_round && n.status === 'pending');
@@ -210,6 +255,8 @@ function updateNavigation() {
   }
   const plan = card.querySelector('#request-plan');
   if (plan) plan.disabled = busy || noteMode === 'plan';
+  const next = card.querySelector('#round-next');
+  if (next) next.hidden = !navigationTarget();
   syncNotePosition();
 }
 function cancelAdvance() {
@@ -337,7 +384,10 @@ async function post(path, body) {
 async function act(action) {
   if (busy) return false;
   busy = true;
-  document.querySelectorAll('#card button,#node-dialog button').forEach(b => (b.disabled = true));
+  noteBusy = true;
+  document
+    .querySelectorAll('#card button,#node-dialog button,#node-dialog input,#node-dialog textarea')
+    .forEach(b => (b.disabled = true));
   try {
     await action();
     message('');
@@ -358,10 +408,13 @@ function button(label, action, primary = false) {
   b.addEventListener('click', action);
   return b;
 }
-function docAction(action) {
+const ideaSheet = createIdeaSheet({ el, button });
+let shownOffer = null;
+function docAction(action, detail = {}) {
   return act(async () => {
     await post('/document/control', {
       action,
+      ...detail,
       expected_revision: state.revision,
       job_id: documentState.job_id
     });
@@ -489,8 +542,17 @@ function inputs(n, host) {
       group.append(label);
       input.dataset.shortcut = String(i + 1);
     });
+    let chosen = single ? value.option_ids[0] : undefined;
     group.addEventListener('click', event => {
-      if (single && event.target.matches('input[type=radio]')) saveAnswer(read());
+      if (!single || !event.target.matches('input[type=radio]')) return;
+      // Clicking the chosen option again clears it, so the note alone can become the answer.
+      if (event.target.value === chosen) {
+        event.target.checked = false;
+        chosen = undefined;
+        update();
+        return;
+      }
+      saveAnswer(read());
     });
     group.addEventListener('change', event => {
       const input = event.target;
@@ -502,13 +564,13 @@ function inputs(n, host) {
         )
           other.checked = false;
     });
-    const label = el('label', '补一句（可选）', 'sr-only'),
+    const label = el('label', '补一句，或不选直接写你的想法', 'sr-only'),
       area = el('textarea', undefined, 'field note-field');
     area.id = 'answer-note';
     label.htmlFor = area.id;
     area.value = value.text;
     area.rows = 1;
-    area.placeholder = '想补充就写这儿，可不填';
+    area.placeholder = '补一句；都不合适就不选，直接写想法';
     form.append(group, defer, label, area);
     if (recommendation) form.append(recommendation);
     read = () => ({
@@ -525,16 +587,16 @@ function inputs(n, host) {
     form.append(label, area);
     read = () => ({ option_ids: [], text: area.value });
   }
-  let confirm;
-  if (!single) {
-    const toolbar = el('div', undefined, 'actions');
-    confirm = el('button', '好了', 'primary');
-    confirm.type = 'submit';
-    confirm.id = 'confirm-answer';
-    if (n.input === 'text') toolbar.append(defer);
-    toolbar.append(confirm);
-    form.append(toolbar);
-  }
+  const toolbar = el('div', undefined, 'actions'),
+    confirm = el('button', '好了', 'primary'),
+    answered = drafts.has(n.id) || n.answer !== null;
+  confirm.type = 'submit';
+  confirm.id = 'confirm-answer';
+  if (n.input === 'text') toolbar.append(defer);
+  toolbar.append(confirm);
+  form.append(toolbar);
+  // A single choice is confirmed by its option. 好了 shows up for the user's own words or an answer being changed.
+  const offerConfirm = answer => !single || answered || answer.text.trim().length > 0;
   const rewordForm = el('form', undefined, 'reword-form'),
     where = el('textarea', undefined, 'field note-field'),
     label = el('label', '哪里没看懂？（可不填）'),
@@ -543,7 +605,7 @@ function inputs(n, host) {
       rewordForm.hidden = !rewordForm.hidden;
       reword.setAttribute('aria-expanded', String(!rewordForm.hidden));
       update();
-      positionNote();
+      positionNote(true);
       if (!rewordForm.hidden) where.focus();
     });
   reword.id = 'reword-question';
@@ -566,12 +628,14 @@ function inputs(n, host) {
     if (rendering || !form.isConnected) return;
     const answer = read();
     working.set(n.id, { ...answer, rewordText: where.value, rewordOpen: !rewordForm.hidden });
-    if (confirm) confirm.disabled = busy || !valid(n, answer);
+    toolbar.hidden = !offerConfirm(answer);
+    confirm.disabled = busy || !valid(n, answer);
   };
   form.addEventListener('input', update);
   form.addEventListener('change', update);
   rewordForm.addEventListener('input', update);
-  if (confirm) confirm.disabled = busy || !valid(n, read());
+  toolbar.hidden = !offerConfirm(read());
+  confirm.disabled = busy || !valid(n, read());
   if (!ready(n)) {
     form.querySelectorAll('input,textarea').forEach(x => (x.disabled = true));
     host.append(el('p', '请先处理上游的黄叶，再回来作答。', 'review-note'));
@@ -613,27 +677,62 @@ function allAnsweredText(nodes) {
 function deliveryUnderway() {
   return Boolean(delivery) || (noteMode === 'reply' && replyTimer !== null && roundCanSubmit());
 }
+function buildFlightKeyframes(dx, dy, { lift, maxTilt, landSquash = true }) {
+  // Sample a true quadratic Bezier arc with an explicit S-curve speed profile so
+  // takeoff, mid-air glide, deceleration, and soft cushion landing are all visible.
+  const steps = 20,
+    arriveAt = landSquash ? 0.9 : 1,
+    cx = dx * 0.5,
+    cy = dy * 0.5 - lift,
+    frames = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps,
+      // Smooth ease-in-out (blended smoothstep + cubic) — gentle start, buoyant mid-glide, soft stop.
+      smooth = u * u * (3 - 2 * u),
+      cubic = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2,
+      p = smooth * 0.45 + cubic * 0.55,
+      inv = 1 - p,
+      x = inv * inv * dx + 2 * inv * p * cx,
+      y = inv * inv * dy + 2 * inv * p * cy,
+      arcBell = Math.sin(u * Math.PI),
+      tilt = maxTilt * arcBell,
+      sx = 1 + (u < 0.25 ? -0.04 * (1 - u / 0.25) : 0.025 * arcBell),
+      sy = 1 + (u < 0.25 ? 0.05 * (1 - u / 0.25) : -0.025 * arcBell);
+    frames.push({
+      offset: Number((u * arriveAt).toFixed(4)),
+      transform: `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) rotate(${tilt.toFixed(2)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`
+    });
+  }
+  if (landSquash) {
+    frames.push(
+      { offset: 0.94, transform: 'translate(0px, 2px) scale(1.045, 0.955)' },
+      { offset: 1, transform: 'none' }
+    );
+  } else {
+    frames[frames.length - 1] = { offset: 1, transform: 'none' };
+  }
+  return frames;
+}
+
 function startRoundDelivery(id) {
   if (busy || stopped || !roundCanSubmit()) return false;
   resumeDelivery = null;
   const bud = visibleBud(id),
     round = state.nodes.filter(n => n.round === state.current_round);
   closeNote();
-  delivery = { revision: state.revision, remaining: deliveryDelay, deadline: null, timer: null };
+  delivery = { revision: state.revision, remaining: deliveryDelay, deadline: null, timer: null, raf: 0 };
   deliveryCopy.textContent = `这一轮 ${allAnsweredText(round)}，我送去给 AI 啦～`;
   deliveryPanel.hidden = false;
   if (!reducedMotion.matches && !document.hidden) {
     const end = deliveryArt.getBoundingClientRect(),
       x = bud ? bud.left + bud.width / 2 - (end.left + end.width / 2) : -56,
-      y = bud ? bud.top - end.height / 2 - end.top : 24;
-    deliveryArt.animate(
-      [
-        { transform: `translate(${x}px, ${y}px)` },
-        { transform: `translate(${x * 0.45}px, ${y * 0.45 - 24}px) rotate(-5deg)`, offset: 0.55 },
-        { transform: 'none' }
-      ],
-      { duration: 700, easing: 'ease-in-out' }
-    );
+      y = bud ? bud.top - end.height / 2 - end.top : 24,
+      dist = Math.hypot(x, y),
+      lift = clamp(30 + dist * 0.14, 30, 68);
+    deliveryArt.animate(buildFlightKeyframes(x, y, { lift, maxTilt: -7 }), {
+      duration: 720,
+      easing: 'linear'
+    });
   }
   syncDeliveryClock();
   deliveryUndo.focus({ preventScroll: true });
@@ -642,9 +741,19 @@ function startRoundDelivery(id) {
 function cancelRoundDelivery() {
   if (!delivery) return;
   clearTimeout(delivery.timer);
+  if (delivery.raf) cancelAnimationFrame(delivery.raf);
   delivery = null;
   deliveryArt.getAnimations().forEach(animation => animation.cancel());
   deliveryPanel.hidden = true;
+}
+function paintDeliveryRing() {
+  if (!delivery) return;
+  delivery.raf = 0;
+  const rem = Math.max(0, (delivery.deadline ?? performance.now()) - performance.now());
+  deliveryRing.style.setProperty('--remaining', `${rem / deliveryDelay}turn`);
+  if (rem > 0 && !reducedMotion.matches && !document.hidden) {
+    delivery.raf = requestAnimationFrame(paintDeliveryRing);
+  }
 }
 function syncDeliveryClock() {
   if (!delivery) return;
@@ -660,8 +769,11 @@ function syncDeliveryClock() {
   const seconds = Math.ceil(delivery.remaining / 1000);
   const text = `${seconds} 秒后自动交`;
   if (deliveryClock.textContent !== text) deliveryClock.textContent = text;
-  deliveryRing.textContent = seconds;
+  if (deliveryRing.textContent !== String(seconds)) deliveryRing.textContent = seconds;
   deliveryRing.style.setProperty('--remaining', `${delivery.remaining / deliveryDelay}turn`);
+  if (!reducedMotion.matches && !document.hidden && !delivery.raf) {
+    delivery.raf = requestAnimationFrame(paintDeliveryRing);
+  }
 }
 async function submitRound() {
   const focusWaiting =
@@ -670,6 +782,7 @@ async function submitRound() {
     dialog.contains(document.activeElement);
   const deliveryRevision = delivery?.revision;
   cancelRoundDelivery();
+  if (!busy && !stopped) settleDraftEdit();
   const pending = openQuestions();
   if (
     busy || stopped || !roundCanSubmit(pending) ||
@@ -733,6 +846,7 @@ function openPlanConfirmation(event) {
   if (busy || stopped || noteMode === 'plan') return;
   cancelRoundDelivery();
   resumeDelivery = null;
+  settleDraftEdit();
   const pending = openQuestions();
   const answers = pending
     .filter(n => drafts.has(n.id))
@@ -757,8 +871,149 @@ function openPlanConfirmation(event) {
     .replaceChildren(...planConfirmation(pending.length - answers.length, confirm, closeNote));
   showNote();
 }
+function gapAction(action) {
+  return act(() => post('/gap-check', { action, expected_revision: state.revision }));
+}
+import { toolNames } from './agent-catalog.mjs';
+// Never a model name: the first character of one is a letter or digit.
+const OTHER_MODEL = '*';
+const picker = el('dialog');
+picker.id = 'review-picker';
+picker.setAttribute('aria-labelledby', 'review-heading');
+document.body.append(picker);
+function reviewAction(action, detail = {}) {
+  return act(() => post('/reviewer', {
+    action, ticket: reviewer.ticket, expected_revision: state.revision, ...detail
+  }));
+}
+function showPicker() {
+  if (picker.open || dialog.open || reviewer?.stage !== 'pick' || stopped) return;
+  const { host, options, invalidated } = reviewer;
+  const title = el('h2', host ? '请谁来查漏？' : '当前对话用的是哪个助手？');
+  title.id = 'review-heading';
+  picker.replaceChildren(title);
+  if (!host) {
+    picker.append(el('p', '无法自动识别。确认后会排除当前助手，再查找本机的其他 AI。'));
+    for (const tool of [...Object.keys(toolNames), ...(reviewer.discovered || [])])
+      picker.append(button(toolNames[tool] ?? tool, () => reviewAction('host', { host: tool })));
+  } else {
+    picker.append(el('p', '已排除当前助手 ' + (toolNames[host] ?? host) + '。只查一次，最多补问三题。'));
+    if (reviewer.explicitHost)
+      picker.append(button('当前助手不是 ' + (toolNames[host] ?? host) + '？改选', () => reviewAction('rehost')));
+    if (invalidated) picker.append(el('p', '原选择已失效，请重新选择。', 'review-warning'));
+    const canChoose = options.some(o => o.ready);
+    const form = el('form'), submit = el('button', '确认并查漏', 'primary');
+    const hint = el('small', '', 'review-warning');
+    const remember = el('input');
+    remember.type = 'checkbox';
+    remember.checked = true;
+    // The default sends no model name; a listed or typed one is passed on as is.
+    const models = el('select'), typed = el('input');
+    models.disabled = true;
+    models.append(new Option('请先选择审查者', ''));
+    typed.type = 'text';
+    typed.autocomplete = 'off';
+    typed.maxLength = 96;
+    typed.placeholder = '填写模型名';
+    const custom = el('label', '模型名', 'review-model');
+    custom.append(typed);
+    custom.hidden = true;
+    let selected;
+    const chosenModel = () => models.value === OTHER_MODEL ? typed.value.trim() : models.value;
+    const update = () => {
+      const model = chosenModel();
+      custom.hidden = models.value !== OTHER_MODEL;
+      const same = model !== '' && model.toLowerCase() === reviewer.hostModel?.toLowerCase();
+      hint.textContent = same ? '与当前助手模型相同，请改选。' : '';
+      submit.disabled = !selected || same ||
+        (models.value === OTHER_MODEL && !/^[a-zA-Z0-9][a-zA-Z0-9._:+/-]{0,95}$/.test(model));
+    };
+    for (const option of [...options].sort((a, b) => Number(b.ready) - Number(a.ready))) {
+      const label = el('label', undefined, 'review-option');
+      const radio = el('input');
+      radio.type = 'radio';
+      radio.name = 'reviewer';
+      radio.value = option.tool;
+      radio.disabled = !option.ready;
+      radio.addEventListener('change', () => {
+        selected = option.tool;
+        models.disabled = false;
+        models.replaceChildren(new Option('默认（' + (toolNames[selected] ?? selected) + ' 自己选）', ''),
+          ...(option.models ?? []).map(name => new Option(name, name)),
+          new Option('其他（自己填）', OTHER_MODEL));
+        typed.value = '';
+        update();
+      });
+      label.append(radio, el('span', toolNames[option.tool] ?? option.tool), el('small',
+        option.needsKey ? '需配置 DEEPSEEK_API_KEY' :
+        option.acp || option.onUse ? '选用时检查只读权限' :
+        option.detection === 'registered' ? '已登记 · 未开启只读查漏' :
+        option.detection === 'acp' ? '编辑器已配置 · 未验证只读' :
+        option.detection === 'package' ? '本机安装包 · 未验证只读' :
+        option.detection === 'name' ? '名称匹配 · 未确认身份' :
+        option.detection === 'desktop' ? '仅发现桌面应用 · 不能查漏' :
+        option.detection ? '仅发现命令 · 不能查漏' :
+        option.ready ? '已登录 · 支持只读' : option.readOnly ? '登录未确认' : '只读适配未就绪'));
+      form.append(label);
+    }
+    picker.append(form);
+    if (canChoose) {
+      const field = el('label', '审查模型', 'review-model');
+      models.addEventListener('change', () => {
+        update();
+        if (models.value === OTHER_MODEL) typed.focus();
+      });
+      typed.addEventListener('input', update);
+      field.append(models);
+      const reuse = el('label', undefined, 'review-reuse');
+      reuse.append(remember, '本次需求后续审查沿用此选择');
+      form.append(field, custom, hint, reuse,
+        el('p', '会把脱敏后的需求与已提交回答交给所选 AI，只读审查可能消耗额度。'), submit);
+      update();
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!submit.disabled) reviewAction('choose', {
+          tool: selected, model: chosenModel(), remember: remember.checked
+        });
+      });
+    } else picker.append(el('p', '没有可用的只读审查者。请检查登录和只读权限后重新检测，或跳过。'));
+    picker.append(button('重新检测', () => reviewAction('refresh')));
+  }
+  picker.append(button('跳过查漏，回到保存', () => gapAction('skip')));
+  picker.showModal();
+}
 function renderWaiting() {
   card.append(el('p', `第 ${state.current_round} 轮 · 已提交`, 'k'));
+  if (gapCheck === 'checking') {
+    if (reviewer?.stage === 'pick') {
+      card.append(button('选择查漏助手', showPicker, true),
+        button('跳过查漏，回到保存', () => gapAction('skip')));
+      return;
+    }
+    if (reviewer?.stage === 'failed') {
+      const explanation = {
+        cli_auth: reviewer.tool === 'dsh' ? '请在启动助手前配置 DEEPSEEK_API_KEY。' : '请先在所选工具里登录。',
+        cli_quota: '当前额度不足或请求被限流。', cli_timeout: '等待超时，未重试。',
+        cli_permission: '无法保证只读权限。', cli_version: '当前版本不支持只读查漏。',
+        cli_changed: '程序已更新或位置变化，请重新核对。'
+      }[reviewer.reason] ?? '没有收到完整的只读答复。';
+      card.append(el('p', (toolNames[reviewer.tool] ?? reviewer.tool) + ' 查漏未完成。' + explanation, 'w'),
+        button('跳过查漏，回到保存', () => gapAction('skip')));
+      return;
+    }
+    const heading = {
+      discover: '等待当前助手检测本机 AI…', chosen: '正在核对选择…',
+      ready: '等待当前助手提交脱敏材料…', running: '正在独立查漏…', reviewed: '正在核实查漏意见…'
+    }[reviewer?.stage];
+    waitingHeader(heading || '正在查漏…', reviewer?.tool ? (toolNames[reviewer.tool] ?? reviewer.tool) : '最多补问一轮');
+    const back = el('div');
+    if (['chosen', 'ready'].includes(reviewer?.stage))
+      back.append(button('改选', () => reviewAction('refresh')), '　');
+    back.append(button('跳过查漏，回到保存', () => gapAction('skip')));
+    if (!isSleeping()) card.append(' · ');
+    card.append(elapsedLine(waitingSince), back);
+    return;
+  }
   waitingHeader(planRequested ? '正在准备保存…' : '正在想下一轮的问题…', '生长中');
   card.append(elapsedLine(waitingSince), el('p', '可以点树上的题目回看或修改。', 'w'));
   if (assistantDisplay === 'connected') {
@@ -772,12 +1027,32 @@ function renderWaiting() {
     card.append(late);
   }
   if (saveOffered()) {
+    const hasIdeas = !planRequested && state.core_ideas?.proposed?.length;
+    const openIdeas = () => ideaSheet.open(state, detail => docAction('save', detail),
+      !gapCheck ? () => gapAction('start') : null);
+    const outcome = {
+      clear: '查漏结束，没有需要补问的决定',
+      asked: '本次补问已结束',
+      unavailable: '独立查漏未完成，仍可保存',
+      skipped: '已跳过查漏',
+      stale: '回答有变动，原查漏结果已失效'
+    }[gapCheck];
     card.replaceChildren(
-      el('p', '访谈可保存', 'k'),
+      el('p', outcome || '访谈可保存', 'k'),
       el('h2', '这一棵树，可以结果了。', 'q'),
       el('p', '保存后这次访谈只读，接下来生成方案、开发清单与验收标准。', 'w'),
-      button('保存并生成任务文档', () => docAction('save'), true)
+      hasIdeas ? button('确认核心想法', openIdeas, true) :
+        button('保存并生成任务文档', () => docAction('save'), true)
     );
+    if (hasIdeas && !dialog.open && !picker.open && shownOffer !== state.revision) {
+      shownOffer = state.revision;
+      openIdeas();
+    }
+    if (!planRequested && !gapCheck) {
+      const check = button('AI 查漏一次', () => gapAction('start'));
+      check.title = '请另一位 AI 检查已提交的回答，最多补问一轮';
+      card.append(check);
+    }
   }
 }
 function elapsedLine(since) {
@@ -851,6 +1126,7 @@ function renderDocument() {
           act(async () => {
             await post('/document/control', { action: 'close', expected_revision: state.revision });
             stopped = true;
+            closeEventStream();
             document.querySelector('#connection').textContent =
               '预览已结束；任务 HTML 已保存在本机。';
           }),
@@ -870,12 +1146,12 @@ function renderDocument() {
     const stage =
       {
         queued: '等待当前对话接手',
-        drafting: '正在整理三个视图',
+        drafting: '正在写方案',
         design: '正在整理设计方案',
         plan: '正在整理开发清单',
         acceptance: '正在整理验收标准',
         checking: '正在校验章节、引用和来源'
-      }[documentState.stage] ?? '正在整理三个视图';
+      }[documentState.stage] ?? '正在写方案';
     const done = documentState.chapters?.filter(c => c.status === 'ready').length ?? 0;
     waitingHeader('正在生成任务文档…', '生长中 · ' + stage);
     card.append(
@@ -926,6 +1202,13 @@ function renderRoundProgress(pending, review) {
     submit.setAttribute('aria-label', '这一轮交给 AI');
     submit.disabled = busy;
     card.append(submit);
+  } else if (navigationTarget()) {
+    // However a bubble was closed, the bar keeps a way on to the question still waiting.
+    const next = button('下一题', () => openNextQuestion(), true);
+    next.id = 'round-next';
+    next.setAttribute('aria-label', '打开下一道要答的题');
+    next.disabled = busy;
+    card.append(next);
   }
 }
 function render() {
@@ -939,6 +1222,7 @@ function render() {
       previousDisplay = assistantDisplay,
       header = reminderButton.closest('header');
     assistantDisplay = assistantStatus();
+    ideaSheet.sync(state, saveOffered() && !stopped);
     header.querySelector('#heartbeat-work')?.remove();
     reminderButton.classList.toggle('needs-attention', assistantDisplay === 'paused');
     card.replaceChildren();
@@ -964,6 +1248,7 @@ function render() {
           act(async () => {
             await post('/document/control', { action: 'close', expected_revision: state.revision });
             stopped = true;
+            closeEventStream();
             document.querySelector('#connection').textContent =
               '只读预览已结束；原访谈文件保持不变。';
           })
@@ -991,7 +1276,7 @@ function render() {
         work.hidden = !work.textContent;
         header.append(work);
       } else renderWaiting();
-      if (!planRequested && !review.length && !saveOffered()) {
+      if (!planRequested && gapCheck !== 'checking' && !review.length && !saveOffered()) {
         const plan = button('够了，先出方案', openPlanConfirmation);
         plan.id = 'request-plan';
         card.append(plan);
@@ -1017,6 +1302,7 @@ function render() {
             ? 'questions'
             : 'waiting';
     updateTree();
+    if (document.querySelector('#ideas-sheet').open) ideaSheet.highlight();
     updatePresence(previousDisplay);
     if (dialog.open) {
       if (noteMode === 'plan') {
@@ -1087,31 +1373,50 @@ function showNote() {
   }
   document.body.classList.add('note-open');
   dialog.scrollTop = 0;
-  positionNote();
+  positionNote(true);
   if (!reducedMotion.matches) {
+    let flightDuration = 0;
     if (from && !mascot.hasAttribute('hidden')) {
       mascot.getAnimations().forEach(animation => animation.cancel());
       const to = mascot.getBoundingClientRect(),
         dx = from.x - to.x,
-        dy = from.y - to.y;
-      mascot.animate(
-        [
-          { transform: `translate(${dx}px, ${dy}px)` },
-          { transform: `translate(${dx * 0.45}px, ${dy * 0.45 - 14}px)`, offset: 0.55 },
-          { transform: 'none' }
-        ],
-        { duration: 300, easing: 'ease-out' }
-      );
+        dy = from.y - to.y,
+        dist = Math.hypot(dx, dy);
+      if (dist > 1) {
+        flightDuration = clamp(Math.round(420 + dist * 0.36), 440, 640);
+        const lift = clamp(24 + dist * 0.14, 24, 64),
+          maxTilt = Math.abs(dx) < 10 ? 0 : dx > 0 ? -6.5 : 6.5;
+        mascot.animate(buildFlightKeyframes(dx, dy, { lift, maxTilt }), {
+          duration: flightDuration,
+          easing: 'linear'
+        });
+      }
     }
     dialog.getAnimations().forEach(animation => animation.cancel());
     bubbleLink.getAnimations().forEach(animation => animation.cancel());
-    const slide = sheetLayout.matches && (!wasOpen || oldPlacement !== 'sheet');
+    const slide = sheetLayout.matches && (!wasOpen || oldPlacement !== 'sheet'),
+      bubbleDelay = flightDuration ? Math.round(flightDuration * 0.28) : 0,
+      bubbleTiming = {
+        duration: 230,
+        delay: bubbleDelay,
+        fill: bubbleDelay ? 'backwards' : 'none',
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+      };
     dialog.animate(
-      [{ opacity: 0.35, transform: slide ? 'translateY(12px)' : 'none' }, { opacity: 1, transform: 'none' }],
-      { duration: 160, easing: 'ease-out' }
+      [
+        {
+          opacity: bubbleDelay ? 0.01 : 0.25,
+          transform: slide ? 'translateY(14px)' : 'scale(0.96) translateY(5px)'
+        },
+        { opacity: 1, transform: 'none' }
+      ],
+      bubbleTiming
     );
     if (!bubbleLink.hasAttribute('hidden'))
-      bubbleLink.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+      bubbleLink.animate(
+        [{ opacity: bubbleDelay ? 0.01 : 0.25 }, { opacity: 1 }],
+        bubbleTiming
+      );
   }
   heading.focus({ preventScroll: true });
   updateNavigation();
@@ -1121,10 +1426,40 @@ function editDraft(id) {
   if (value) working.set(id, structuredClone(value));
   openNode(id, nodeTarget(id), 'edit');
 }
+// Closing a draft being changed keeps a valid change, such as a note added without 好了, and ends the change.
+// A draft left at 没看懂 changes only through its own button. Returns whether a draft was being changed.
+function settleDraftEdit() {
+  const id = noteId,
+    draft = drafts.get(id);
+  if (noteMode !== 'edit' || !draft) return false;
+  const n = state.nodes.find(n => n.id === id),
+    edit = working.get(id);
+  working.delete(id);
+  if (advanceId === id) advanceId = null;
+  if (n && edit && !isUnclear(draft)) {
+    const answer = {
+      option_ids: edit.option_ids,
+      text: edit.text,
+      ...(isDeferred(draft) ? { deferred: true } : {})
+    };
+    const sameIds =
+      answer.option_ids.length === draft.option_ids.length &&
+      answer.option_ids.every((id, i) => id === draft.option_ids[i]);
+    if (valid(n, answer) && (answer.text !== draft.text || !sameIds)) {
+      drafts.set(id, answer);
+      saveDrafts();
+      render();
+    }
+  }
+  return true;
+}
 function openNode(id, trigger, mode) {
   if (busy || stopped) return;
   const n = state?.nodes.find(n => n.id === id);
   if (!n) return;
+  // Pressing the flower being changed leaves the bubble as it is; leaving for another flower keeps the change.
+  if (id === noteId && noteMode === 'edit' && dialog.open && !mode) return;
+  settleDraftEdit();
   const interrupted = deliveryUnderway();
   cancelRoundDelivery();
   cancelAdvance();
@@ -1141,7 +1476,8 @@ function openNode(id, trigger, mode) {
   // Viewing pauses an automatic delivery and closing resumes it. Editing ends it; confirming the edit starts over.
   if (noteMode !== 'read') resumeDelivery = null;
   else if (interrupted) resumeDelivery = state.revision;
-  if ((noteMode === 'edit' || n.status === 'needs_review') && ready(n)) advanceId = id;
+  // Changing an answered draft keeps the question the user was heading to.
+  if ((noteMode === 'edit' || n.status === 'needs_review') && ready(n) && !drafts.has(id)) advanceId = id;
   renderNote();
   showNote();
 }
@@ -1178,6 +1514,7 @@ function renderNote() {
   body.replaceChildren();
   actions.replaceChildren();
   const heading = el('h2', n.question);
+  dialog.toggleAttribute('data-long', n.question.length > 32 || n.options.some(o => o.label.length > 28));
   heading.id = 'node-question';
   heading.tabIndex = -1;
   body.append(heading);
@@ -1187,6 +1524,9 @@ function renderNote() {
     reason.append(el('summary', '为什么问这个'), el('p', n.rationale));
     details.append(reason);
   }
+  const rephraseTarget = n.rephrases
+    ? state.nodes.find(p => p.id === n.rephrases && p.answer)
+    : null;
   const previous =
     state.nodes.find(
       p => p.id === lastAnsweredId && p.id !== n.id && (drafts.has(p.id) || p.status === 'answered')
@@ -1195,7 +1535,7 @@ function renderNote() {
       .map(id => state.nodes.find(n => n.id === id))
       .filter(n => n?.answer)
       .sort((a, b) => b.round - a.round)[0];
-  if (previous) {
+  if (previous && previous.id !== rephraseTarget?.id) {
     const text = displayAnswer(previous, drafts.get(previous.id) ?? previous.answer),
       aside = el('details', undefined, 'previous-answer'),
       summary = el('summary');
@@ -1204,14 +1544,66 @@ function renderNote() {
     details.append(aside);
   }
   if (details.childElementCount) body.append(details);
+  if (rephraseTarget) {
+    const rawNote = rephraseTarget.answer.text.trim().replace(/\s+/g, ' '),
+      excerpt = rawNote.length > 44 ? rawNote.slice(0, 44) + '…' : rawNote,
+      currentAnswer = drafts.get(n.id) ?? n.answer,
+      replaced = replacedQuestionIds(state.nodes),
+      superseded = supersededBy(state.nodes);
+    let notice;
+    if (noteMode === 'edit') {
+      if (isUnclear(rephraseTarget.answer)) {
+        notice = `换个说法重问第 ${rephraseTarget.round} 轮那题${excerpt ? `：「${excerpt}」` : ''}。`;
+      } else if (isReplaceableOnRephrase(rephraseTarget)) {
+        notice = `这题定下后，会替换你第 ${rephraseTarget.round} 轮那句：「${excerpt}」`;
+      } else if (canRephrase(rephraseTarget)) {
+        notice = `接着你第 ${rephraseTarget.round} 轮那题细化，这题定下后原选保留，冲突处以这题为准${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+      } else {
+        notice = `接续自第 ${rephraseTarget.round} 轮那题${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+      }
+    } else if (n.status === 'needs_review') {
+      notice = `待复核 · 尚未确认是否替代第 ${rephraseTarget.round} 轮那题${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+    } else if (isDeferred(currentAnswer)) {
+      notice =
+        !drafts.has(n.id) && replaced.has(rephraseTarget.id)
+          ? `待定 · 已承接第 ${rephraseTarget.round} 轮那题，将列入「还没定的」${excerpt ? `（原句：「${excerpt}」）` : ''}。`
+          : `待定 · 尚未替代第 ${rephraseTarget.round} 轮那题${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+    } else if (isUnclear(currentAnswer)) {
+      notice =
+        !drafts.has(n.id) && replaced.has(rephraseTarget.id)
+          ? `仍没看懂 · 已承接第 ${rephraseTarget.round} 轮那题，等待下一轮换问${excerpt ? `（原句：「${excerpt}」）` : ''}。`
+          : `仍没看懂 · 尚未替代第 ${rephraseTarget.round} 轮那题${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+    } else if (drafts.has(n.id)) {
+      notice = isReplaceableOnRephrase(rephraseTarget)
+        ? `本轮提交后，会替换你第 ${rephraseTarget.round} 轮那句${excerpt ? `：「${excerpt}」` : ''}。`
+        : canRephrase(rephraseTarget)
+          ? `本轮提交后，第 ${rephraseTarget.round} 轮原选保留，冲突处以这题为准${excerpt ? `（原句：「${excerpt}」）` : ''}。`
+          : `接续自第 ${rephraseTarget.round} 轮那题${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+    } else if (replaced.has(rephraseTarget.id)) {
+      notice = `已替换第 ${rephraseTarget.round} 轮那句${excerpt ? `：「${excerpt}」` : ''}。`;
+    } else if (superseded.get(rephraseTarget.id)?.some(t => t.id === n.id)) {
+      notice = `接续第 ${rephraseTarget.round} 轮那题细化，原选保留，冲突处以本题为准${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+    } else {
+      notice = `接续自第 ${rephraseTarget.round} 轮那题${excerpt ? `（原句：「${excerpt}」）` : ''}。`;
+    }
+    body.append(el('p', notice, 'rephrase-notice'));
+  }
   if (n.status === 'needs_review')
     body.append(el('p', '上游或本题有改动，这个回答需要再确认。', 'review-note'));
   if (noteMode === 'edit') inputs(n, body);
   else {
     const answer = drafts.get(n.id) ?? n.answer,
-      label = replacedQuestionIds(state.nodes).has(n.id) ? '已换个说法'
-        : isUnclear(answer) ? '没看懂'
-          : isDeferred(answer) ? '待定' : '已确认';
+      superseded = supersededBy(state.nodes).get(n.id),
+      rounds = superseded?.length ? [...new Set(superseded.map(t => t.round))].join('、') : '',
+      label = replacedQuestionIds(state.nodes).has(n.id)
+        ? '已换个说法'
+        : rounds
+          ? `第 ${rounds} 轮已追问定案`
+          : isUnclear(answer)
+            ? '没看懂'
+            : isDeferred(answer)
+              ? '待定'
+              : '已确认';
     body.append(el('p', displayAnswer(n, answer) || '尚未回答。', 'answer'));
     body.append(
       el(
@@ -1265,6 +1657,7 @@ function openSummary(event) {
   cancelRoundDelivery();
   cancelAdvance();
   resumeDelivery = null;
+  settleDraftEdit();
   noteId = null;
   noteMode = 'summary';
   returnFocus = event?.currentTarget ?? card.querySelector('#round-summary');
@@ -1366,14 +1759,23 @@ function bubblePlace(bud, frame, mochi, size) {
   }
   // offsetHeight is already capped by the CSS max-height; measure what the content really needs.
   const needed = () => dialog.scrollHeight + dialog.offsetHeight - dialog.clientHeight;
+  const fullIdeal = needed();
+  let customWidthSet = false;
 
   for (const edge of edges) {
     const room = edge.side === -1 ? edge.x - left : right - edge.x,
       width = Math.min(ideal, Math.floor(room));
-    if (width < Math.min(212, ideal)) continue;
-    dialog.style.setProperty('--bubble-width', width + 'px');
-    const full = needed(),
-      height = Math.min(full, bottom - top),
+    if (width < Math.min(dialog.hasAttribute('data-long') ? 352 : 212, ideal)) continue;
+    let full = fullIdeal;
+    if (width !== ideal) {
+      dialog.style.setProperty('--bubble-width', width + 'px');
+      customWidthSet = true;
+      full = needed();
+    } else if (customWidthSet) {
+      dialog.style.removeProperty('--bubble-width');
+      customWidthSet = false;
+    }
+    const height = Math.min(full, bottom - top),
       x = edge.side === -1 ? edge.x - width : edge.x,
       penalty = (ideal - width) / 9 + (edge.side === outward ? 0 : 2),
       obstacles = [...buds, controls].filter(b => b.right > x && b.left < x + width),
@@ -1381,8 +1783,8 @@ function bubblePlace(bud, frame, mochi, size) {
     for (const y of positions) add(x, clamp(y, top, bottom - height), width, height, penalty, full);
   }
 
-  dialog.style.removeProperty('--bubble-width');
-  const full = needed(),
+  if (customWidthSet) dialog.style.removeProperty('--bubble-width');
+  const full = fullIdeal,
     width = ideal,
     x = clamp(mochi.x + (size - width) / 2, left, right - width),
     above = Math.min(bud.top, mochi.y) - gap,
@@ -1399,20 +1801,33 @@ function bubblePlace(bud, frame, mochi, size) {
   return best && (!best.clipped || best.maxHeight >= Math.min(full, panel)) ? best : null;
 }
 
-function positionNote() {
+let lastNoteLayoutKey = '';
+function positionNote(force = false) {
   const viewport = window.visualViewport;
-  document.documentElement.style.setProperty('--visible-height', `${viewport?.height ?? innerHeight}px`);
-  document.documentElement.style.setProperty('--visible-top', `${viewport?.offsetTop ?? 0}px`);
+  const vh = viewport?.height ?? innerHeight,
+    vt = viewport?.offsetTop ?? 0;
+  document.documentElement.style.setProperty('--visible-height', `${vh}px`);
+  document.documentElement.style.setProperty('--visible-top', `${vt}px`);
   positionPresence();
-  if (!dialog.open) return;
+  if (!dialog.open) {
+    lastNoteLayoutKey = '';
+    return;
+  }
 
-  const mobile = sheetLayout.matches;
-  if (mobile) dialog.dataset.placement = 'sheet';
+  // A bottom sheet on a short, wide screen can leave room for just the question title.
+  const split = innerWidth >= 540 && innerWidth <= 960 && vh <= 520 &&
+    dialog.hasAttribute('data-long') && ['edit', 'read'].includes(noteMode) &&
+    card.dataset.scene === 'questions';
+  const mobile = split || sheetLayout.matches;
+  if (mobile) dialog.dataset.placement = split ? 'split' : 'sheet';
   const bud = noteId ? visibleBud(noteId) : null;
   if (!mobile) dialog.dataset.placement = bud ? 'bubble' : 'panel';
   mascot.toggleAttribute('hidden', !bud);
   bubbleLink.toggleAttribute('hidden', mobile || !bud);
-  if (!bud) return;
+  if (!bud) {
+    lastNoteLayoutKey = '';
+    return;
+  }
 
   const frame = treeViewport.getBoundingClientRect(),
     size = mascot.width,
@@ -1420,7 +1835,13 @@ function positionNote() {
   mascot.dataset.nodeId = noteId;
   mascot.style.left = mochi.x + 'px';
   mascot.style.top = mochi.y + 'px';
-  if (mobile) return;
+  if (mobile) {
+    lastNoteLayoutKey = '';
+    return;
+  }
+
+  const layoutSig = `${noteId}|${noteMode}|${state?.revision}|${Math.round(bud.left * 2)},${Math.round(bud.top * 2)}|${Math.round(frame.width)},${Math.round(frame.height)}|${dialog.scrollHeight}`;
+  if (!force && layoutSig === lastNoteLayoutKey && dialog.dataset.placement === 'bubble') return;
 
   dialog.style.removeProperty('--bubble-max-height');
   dialog.style.removeProperty('--bubble-width');
@@ -1428,6 +1849,7 @@ function positionNote() {
   if (!place) {
     dialog.dataset.placement = 'panel';
     bubbleLink.setAttribute('hidden', '');
+    lastNoteLayoutKey = '';
     return;
   }
   dialog.style.setProperty('--bubble-left', place.x + 'px');
@@ -1435,6 +1857,7 @@ function positionNote() {
   dialog.style.setProperty('--bubble-width', place.width + 'px');
   dialog.style.setProperty('--bubble-max-height', place.maxHeight + 'px');
   drawBubbleTail(dialog, place, { x: mochi.x + size / 2, y: mochi.y + size * 0.67 }, 18);
+  lastNoteLayoutKey = `${noteId}|${noteMode}|${state?.revision}|${Math.round(bud.left * 2)},${Math.round(bud.top * 2)}|${Math.round(frame.width)},${Math.round(frame.height)}|${dialog.scrollHeight}`;
 }
 // One closed path: rounded body (radius r) with a small blunt tail that grows
 // out of the side facing the mascot. No box-plus-triangle seams.
@@ -1534,26 +1957,37 @@ function openFruit(fruit) {
     'noopener'
   );
 }
-// × on a flower you were only reading: carry on with the question you left instead of
+// × on a flower you were only reading or changing: carry on with the question you left instead of
 // leaving a bare tree. Escape still just closes and hands focus back to the flower.
 function dismissNote() {
-  if (noteMode === 'read' && noteId !== null && !busy && !stopped) {
-    const next = navigationTarget(),
-      target = next && next.id !== noteId ? nodeTarget(next.id) : null;
-    if (target?.dataset.visible === 'true') {
-      if (!visibleBud(next.id)) document.querySelector('[data-tree-zoom=fit]').click();
-      openNode(next.id, target, next.id === advanceId && working.has(next.id) ? 'edit' : undefined);
-      return;
-    }
-  }
+  const changed = !busy && !stopped && settleDraftEdit();
+  if ((noteMode === 'read' || changed) && noteId !== null && openNextQuestion(noteId)) return;
   closeNote();
+}
+// Opens the question the user is heading to. A bud still growing is opened once it shows, as after an answer.
+function openNextQuestion(skipId) {
+  if (busy || stopped) return false;
+  const next = navigationTarget(),
+    target = next && next.id !== skipId ? nodeTarget(next.id) : null;
+  if (!target) return false;
+  if (target.dataset.visible !== 'true') {
+    closeNote();
+    askNext = true;
+    syncNotePosition();
+    return true;
+  }
+  if (!visibleBud(next.id)) document.querySelector('[data-tree-zoom=fit]').click();
+  openNode(next.id, target, next.id === advanceId && working.has(next.id) ? 'edit' : undefined);
+  return true;
 }
 document.querySelector('#close-node').addEventListener('click', dismissNote);
 deliveryUndo.addEventListener('click', () => openSummary());
 document.addEventListener('visibilitychange', syncDeliveryClock);
 dialog.addEventListener('cancel', event => {
   event.preventDefault();
-  if (!busy) closeNote();
+  if (busy) return;
+  if (!stopped) settleDraftEdit();
+  closeNote();
 });
 window.addEventListener('resize', syncNotePosition);
 window.addEventListener('scroll', () => {
@@ -1579,6 +2013,7 @@ window.addEventListener('beforeunload', event => {
   }
 });
 document.addEventListener('keydown', event => {
+  if (picker.open || document.querySelector('#ideas-sheet').open) return;
   if (!state || busy || stopped || event.defaultPrevented || event.isComposing) return;
   if (event.key === 'Escape') {
     // A held key must not skip Mochi's reply and then cancel the countdown it started.
@@ -1591,6 +2026,7 @@ document.addEventListener('keydown', event => {
       openSummary();
     } else if (dialog.open) {
       event.preventDefault();
+      settleDraftEdit();
       closeNote();
     }
     return;
@@ -1627,6 +2063,11 @@ document.addEventListener('keydown', event => {
     }
     return;
   }
+  // A held key must not clear the chosen option and then choose and confirm it again.
+  if (event.repeat && (/^[1-9]$/.test(event.key) || event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    return;
+  }
   if (/^[1-9]$/.test(event.key)) {
     const input = dialog.querySelector(`[data-shortcut="${event.key}"]`);
     if (input && !input.disabled) {
@@ -1641,6 +2082,10 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     if (event.target.type === 'radio') event.target.click();
     else event.target.form?.requestSubmit();
+  } else if (event.key === ' ' && event.target.matches('input[type=radio]:checked')) {
+    // Chromium does not click a radio that is already checked, so Space alone would not clear it.
+    event.preventDefault();
+    event.target.click();
   } else if (event.key.startsWith('Arrow') && event.target.matches('input[type=radio]')) {
     const group = [...dialog.querySelectorAll('input[type=radio]:enabled')],
       step = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1,
@@ -1650,23 +2095,92 @@ document.addEventListener('keydown', event => {
   }
 });
 
+let lastDocSequence = null,
+  lastGuidanceRevision = null,
+  eventSource = null,
+  sseConnectTimer = null;
+
+function closeEventStream() {
+  clearTimeout(sseConnectTimer);
+  sseConnectTimer = null;
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+}
+
+function scheduleEventStream() {
+  if (stopped || eventSource || sseConnectTimer || typeof EventSource === 'undefined') return;
+  // Delay opening SSE slightly past initial load so automated networkidle checks settle cleanly.
+  sseConnectTimer = setTimeout(() => {
+    sseConnectTimer = null;
+    if (stopped || eventSource) return;
+    try {
+      const es = new EventSource('/events');
+      eventSource = es;
+      es.addEventListener('change', () => {
+        if (!stopped) refresh().catch(() => {});
+      });
+      es.addEventListener('error', () => {
+        if (stopped) closeEventStream();
+      });
+    } catch {}
+  }, 650);
+}
+
+window.addEventListener('beforeunload', closeEventStream);
+
 async function refresh(force = false) {
   const sequence = ++refreshSequence;
-  const [response, docResponse, progressResponse, adviceResponse] = await Promise.all([
-    fetch('/state', { cache: 'no-store' }),
-    fetch('/document/status', { cache: 'no-store' }),
-    fetch('/progress', { cache: 'no-store' }),
-    fetch('/guidance', { cache: 'no-store' })
-  ]);
-  if (!response.ok || !docResponse.ok || !progressResponse.ok || !adviceResponse.ok)
+  const fullFetch = force || !state || !aiInstance;
+  let response, docResponse, progressResponse, adviceResponse;
+  if (fullFetch) {
+    [response, docResponse, progressResponse, adviceResponse] = await Promise.all([
+      fetch('/state', { cache: 'no-store' }),
+      fetch('/document/status', { cache: 'no-store' }),
+      fetch('/progress', { cache: 'no-store' }),
+      fetch('/guidance', { cache: 'no-store' })
+    ]);
+  } else {
+    const etag = `"${aiInstance}:${state.revision}"`;
+    [response, progressResponse] = await Promise.all([
+      fetch('/state', { cache: 'no-store', headers: { 'if-none-match': etag } }),
+      fetch('/progress', { cache: 'no-store' })
+    ]);
+    const headerDocSeq = progressResponse.headers.get('x-grow-me-doc-seq'),
+      headerRev = progressResponse.headers.get('x-grow-me-revision'),
+      headerInst = progressResponse.headers.get('x-grow-me-instance'),
+      needDoc =
+        headerDocSeq === null ||
+        Number(headerDocSeq) !== lastDocSequence ||
+        headerInst !== aiInstance,
+      needAdvice =
+        response.status !== 304 ||
+        headerRev === null ||
+        Number(headerRev) !== lastGuidanceRevision ||
+        headerInst !== aiInstance;
+    [docResponse, adviceResponse] = await Promise.all([
+      needDoc ? fetch('/document/status', { cache: 'no-store' }) : Promise.resolve(null),
+      needAdvice ? fetch('/guidance', { cache: 'no-store' }) : Promise.resolve(null)
+    ]);
+  }
+  if (
+    (!response.ok && response.status !== 304) ||
+    !progressResponse.ok ||
+    (docResponse && !docResponse.ok) ||
+    (adviceResponse && !adviceResponse.ok)
+  )
     throw Error('读取本机状态失败');
-  const next = await response.json(),
-    doc = await docResponse.json(),
-    progress = progressResponse.ok ? await progressResponse.json() : null,
-    advice = await adviceResponse.json();
+  const next = response.status === 304 ? state : await response.json(),
+    progress = await progressResponse.json(),
+    doc = docResponse ? await docResponse.json() : documentState,
+    advice = adviceResponse ? await adviceResponse.json() : null;
   if (stopped) return;
   if (state && next.session_id !== state.session_id) {
+    ideaSheet.sync(state, false);
+    if (picker.open) picker.close();
     stopped = true;
+    closeEventStream();
     cancelAdvance();
     cancelRoundDelivery();
     hidePresence();
@@ -1682,24 +2196,25 @@ async function refresh(force = false) {
   const instance = response.headers.get('x-grow-me-instance');
   if (
     !instance ||
-    [docResponse, progressResponse, adviceResponse].some(
-      r => r.headers.get('x-grow-me-instance') !== instance
-    ) ||
+    [docResponse, progressResponse, adviceResponse]
+      .filter(Boolean)
+      .some(r => r.headers.get('x-grow-me-instance') !== instance) ||
     progress?.session_id !== next.session_id ||
     progress.revision !== next.revision ||
-    advice.session_id !== next.session_id ||
-    advice.revision !== next.revision ||
-    doc.source?.session_id !== next.session_id ||
-    doc.source?.revision !== next.revision
+    (advice && (advice.session_id !== next.session_id || advice.revision !== next.revision)) ||
+    (docResponse && (doc.source?.session_id !== next.session_id || doc.source?.revision !== next.revision))
   )
     throw Error('状态正在变更，稍后重读');
   if (sequence < appliedRefresh || (state && next.revision < state.revision)) return;
   appliedRefresh = sequence;
   const changed = !state || next.revision !== state.revision,
     planChanged = planRequested !== Boolean(progress.plan_requested),
-    docChanged =
-      JSON.stringify({ ...doc, server_now: 0 }) !==
-      JSON.stringify({ ...documentState, server_now: 0 });
+    gapChanged = gapCheck !== (progress.gap_check ?? null),
+    reviewerChanged = reviewer?.ticket !== progress.reviewer?.ticket,
+    docChanged = docResponse
+      ? JSON.stringify({ ...doc, server_now: 0 }) !==
+        JSON.stringify({ ...documentState, server_now: 0 })
+      : false;
   if (changed) {
     const old = state;
     const invalidated = new Set();
@@ -1716,7 +2231,11 @@ async function refresh(force = false) {
     do {
       count = invalidated.size;
       for (const n of next.nodes)
-        if (n.depends_on.some(id => invalidated.has(id))) invalidated.add(n.id);
+        if (
+          n.depends_on.some(id => invalidated.has(id)) ||
+          (n.rephrases && invalidated.has(n.rephrases))
+        )
+          invalidated.add(n.id);
     } while (count !== invalidated.size);
     for (const n of next.nodes)
       if (n.status === 'answered' || invalidated.has(n.id)) {
@@ -1731,17 +2250,27 @@ async function refresh(force = false) {
     if (!old) restoreDrafts();
     else if (state.schema_version === 2) saveDrafts();
   }
-  documentState = doc;
+  if (docResponse) {
+    documentState = doc;
+    lastDocSequence = doc.sequence ?? null;
+  }
   planRequested = Boolean(progress.plan_requested);
-  guidance = advice.recommendations;
+  gapCheck = progress.gap_check ?? null;
+  reviewer = progress.reviewer ?? null;
+  if (reviewerChanged && picker.open) picker.close();
+  if (advice) {
+    guidance = advice.recommendations;
+    lastGuidanceRevision = advice.revision;
+  }
   reminderButton.disabled = false;
   if (instance !== aiInstance) {
     aiInstance = instance;
     aiOpenedAt = performance.now();
   }
   aiActivity = progress.ai ?? null;
+  scheduleEventStream();
   if (isWaiting()) {
-    if (waitingSince === null || planChanged)
+    if (waitingSince === null || planChanged || gapChanged)
       waitingSince =
         performance.now() -
         (progress?.session_id === state.session_id &&
@@ -1771,12 +2300,15 @@ async function refresh(force = false) {
   if (
     changed ||
     planChanged ||
+    (gapChanged && isWaiting()) ||
+    reviewerChanged ||
     docChanged ||
     assistantDisplay !== assistantStatus() ||
     force ||
     renderFailed
   )
     render();
+  if (reviewerChanged && reviewer?.stage === 'pick') showPicker();
   const note = document.querySelector('#heartbeat-work');
   if (note) {
     note.textContent = heartbeatNote();
@@ -1794,7 +2326,13 @@ async function poll() {
       if (!state) message('暂时读不到问题，将自动重连。', true);
     }
   }
-  if (!stopped) setTimeout(poll, 1000);
+  if (!stopped) {
+    // Once a saved interview is finalized & ready, back off idle polling dramatically.
+    const settledComplete =
+      state?.status === 'complete' &&
+      (state.schema_version === 1 || (documentState.phase === 'ready' && documentMatches()));
+    setTimeout(poll, settledComplete ? 5000 : 1000);
+  }
 }
 async function copyReminder() {
   if (!state) return;
@@ -1832,6 +2370,7 @@ async function copyReminder() {
       heading = el('h2', '复制续接提醒');
     heading.id = 'node-question';
     heading.tabIndex = -1;
+    settleDraftEdit();
     cancelAdvance();
     cancelRoundDelivery();
     resumeDelivery = null;

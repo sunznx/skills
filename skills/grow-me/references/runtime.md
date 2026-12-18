@@ -30,11 +30,17 @@
 
 预计连续超过 3 分钟没有续租动作时，运行 `check.mjs --url <origin> --session <UUID> --heartbeat`。启动前沿父进程链找最近的 Claude Code、Codex、Cursor 或 Antigravity，把 PID 传给后台心跳。找不到就传 `--owner-pid <AI 工具 PID>`。Windows 心跳同样优先用 WMI，失败回退 spawn。回执包含 `heartbeat_id`、`owner_pid` 和 `launch`。工作结束用 `--heartbeat-stop <heartbeat_id>` 停止，再短查处理期间的用户事件。`work.mjs` 已为查代码管理心跳。
 
-后续心跳每 10 秒报到，只刷新心跳时钟，不消费事件。心跳自身的租期为 3 分钟，续期时用回执中的 `--owner-pid` 短查或等待。owner 退出记录 `owner_exited`，租期届满记录 `lease_expired`，连续超过 30 秒未收到心跳则标记失联。
+后续心跳每 10 秒报到，只刷新心跳时钟，不消费事件，也不续租。心跳自身的租期为 3 分钟：开着心跳时，每 3 分钟内至少用回执中的 `--owner-pid` 短查或等待一次，否则心跳到期，页面会显示 AI 暂停。owner 退出记录 `owner_exited`，租期届满记录 `lease_expired`，连续超过 30 秒未收到心跳则标记失联。
 
 ## 集中查代码
 
-开访谈前先摸一遍项目现状。中间出题只用用户回答和已有上下文，不读代码；把需要核对的事实记为“待核对”。预计最后一轮用户作答时集中核对并准备章节结构；此时每次代码读取／检索通过：
+开访谈前先摸一遍项目现状。中途先复用已查明的事实，只有未知事实影响问题、选项或推荐时，才从项目根目录执行一次针对性只读核对。使用项目内已知、非敏感的文本文件，禁止读取密钥、凭据或无关资料。默认读前 120 行，单次最多 200 行、24000 字符，文件不超过 2 MiB。只在当前轮全部提交、无黄叶、未发起查漏和保存前允许启动。先出方案后停止。计时的 `mode` 区分 `fact` 和 `final`，记录操作、修订和耗时，不记录文件内容。读取后核对修订，若用户改答，丢弃过时推断重新判断。
+
+```text
+node <skill>/scripts/work.mjs --url <origin> --session <UUID> --fact src/example.js --lines 40:90
+```
+
+预计最后一轮用户作答时集中核对并准备章节结构；此时每次代码读取／检索通过：
 
 ```text
 node <skill>/scripts/work.mjs --url <origin> --session <UUID> --final-round -- <executable> <args...>
@@ -42,7 +48,7 @@ node <skill>/scripts/work.mjs --url <origin> --session <UUID> --final-round -- <
 
 例如 Windows 用 `-- rg -n pattern <project>`、`-- powershell.exe -NoProfile -Command "Get-Content -LiteralPath '<file>'"`；macOS/Linux 用 `-- rg -n pattern <project>`、`-- cat <file>`。它不启用 shell 拼接，拥有独立心跳并在 finally 停掉，登记本次命令 `code_read_start/end`、耗时和退出码；无论成功失败都记结束。服务只允许 active、有本轮待答题、无黄叶且显式声明 final_round 时开始；提交／保存若在读取途中发生，可记结束但不可新开调查。
 
-“最后一轮”是当前判断，不代表预定总轮数。核对发现影响决定的新疑问时，在该轮提交后问真正的新问题；不得用占位题延长读代码窗口。来不及核对或保存后出现新疑点，写成待核对／风险，不能推断为已确认，也不能保存后新开调查。宿主原生 Read/Grep 工具绕过此入口的读取无法自动计时，所以本流程必须经 work.mjs；进程强杀／断电留下未配对 start，标注中断，不编造 end。规则／模板在 offer 前预读；所有需求文字和代码入口说明，最终都须符合冻结答案，不能拿预读推断替代。
+“最后一轮”是当前判断，不代表预定总轮数。核对发现影响决定的新疑问时，在该轮提交后问真正的新问题；不得用占位题延长读代码窗口。来不及核对或保存后出现新疑点，写成待核对／风险，不能推断为已确认，也不能保存后新开调查。唯一例外是运行和测试命令：保存前没记下时，写验收前可以直接读项目的 `VERIFY.md`（没有就读 `AGENTS.md` 或 README 里讲启动和测试的部分），不读代码。宿主原生 Read/Grep 工具绕过此入口的读取无法自动计时，所以本流程必须经 work.mjs；进程强杀／断电留下未配对 start，标注中断，不编造 end。写作规则在 offer 前预读；所有需求文字和代码入口说明，最终都须符合冻结答案，不能拿预读推断替代。
 
 ## AI 查询中断提示
 

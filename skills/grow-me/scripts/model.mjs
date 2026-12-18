@@ -1,4 +1,12 @@
-import { isUnclear, selectionValid } from '../assets/answers.mjs';
+import {
+  canRephrase,
+  decisionStates,
+  effectiveFollowups,
+  supersededBy,
+  isUnclear,
+  replacedQuestionIds,
+  selectionValid
+} from '../assets/answers.mjs';
 import { bindRecommendations } from './recommendations.mjs';
 
 export class InputError extends Error {
@@ -43,14 +51,54 @@ export function validateAnswer(node, answer, modern = true) {
     'unclear and deferred cannot both be true'
   );
   requireValue(
-    selectionValid(node, answer),
+    // Only v2 lets a choice question skip the options for the user's own words.
+    selectionValid(node, answer) && (modern || node.input === 'text' || answer.option_ids.length > 0),
     node.input === 'multi_choice'
-      ? 'choose listed options; an exclusive option must be selected alone'
+      ? 'choose listed options or write your own answer; an exclusive option must be selected alone'
       : node.input === 'single_choice'
-        ? 'choose exactly one listed option'
+        ? 'choose exactly one listed option or write your own answer'
         : 'text answer must not be blank'
   );
 }
+// Only the final browser save can add the user's list to the original proposal.
+function validateIdeas(tree) {
+  const core = tree.core_ideas;
+  const active = tree.status === 'active';
+  requireValue(!active || keys(core, ['proposed']), '访谈冻结后才能写入最终核心想法');
+  requireValue(keys(core, ['proposed', 'confirmed', 'items']) &&
+    Array.isArray(core.proposed) && core.proposed.length <= 5, '核心想法最多归纳五条');
+  const states = decisionStates(tree.nodes);
+  const refined = supersededBy(tree.nodes);
+  const original = new Map();
+  function check(item) {
+    requireValue(keys(item, ['id', 'title', 'reason', 'sources']) &&
+      typeof item.id === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(item.id) &&
+      nonempty(item.title) && item.title.length <= 2000 &&
+      typeof item.reason === 'string' && item.reason.length <= 4000 &&
+      Array.isArray(item.sources) && unique(item.sources), '请检查核心想法的编号、内容和出处');
+  }
+  for (const idea of core.proposed) {
+    check(idea);
+    requireValue(!original.has(idea.id) && !idea.id.startsWith('user-') && nonempty(idea.reason) &&
+      idea.sources.length && idea.sources.every(id => states.get(id) === 'confirmed' &&
+        (!refined.has(id) || refined.get(id).every(n => idea.sources.includes(n.id)))),
+      '核心想法需要唯一编号、理由和仍有效的已确认回答');
+    original.set(idea.id, idea);
+  }
+  if (active) return;
+  requireValue(typeof core.confirmed === 'boolean' && Array.isArray(core.items) &&
+    (core.confirmed ? core.proposed.length > 0 : !core.items.length), '核心想法未确认');
+  const seen = new Set();
+  for (const item of core.items) {
+    check(item);
+    const base = original.get(item.id);
+    requireValue(!seen.has(item.id) && (base
+      ? JSON.stringify(base.sources) === JSON.stringify(item.sources)
+      : item.id.startsWith('user-') && item.sources.length === 0), '核心想法来源不匹配');
+    seen.add(item.id);
+  }
+}
+
 export function validateTree(tree) {
   requireValue(
     [1, 2].includes(tree?.schema_version) && nonempty(tree.session_id) && nonempty(tree.topic),
@@ -64,7 +112,8 @@ export function validateTree(tree) {
       'revision',
       'current_round',
       'status',
-      'nodes'
+      'nodes',
+      ...(tree.schema_version === 2 ? ['core_ideas'] : [])
     ]),
     'unknown tree field'
   );
@@ -228,33 +277,88 @@ export function validateTree(tree) {
     tree.nodes.some(n => n.round === tree.current_round),
     'current round has no nodes'
   );
+  if (tree.core_ideas !== undefined) validateIdeas(tree);
   return tree;
 }
 function prepare(tree, revision) {
   assertWritable(tree);
   requireValue(tree.status === 'active', 'session already complete', 409);
   requireValue(revision === tree.revision, 'revision changed; reload state and try again', 409);
-  return structuredClone(tree);
+  const next = structuredClone(tree);
+  // A change to the interview withdraws the offer.
+  delete next.core_ideas;
+  return next;
 }
 function ready(tree, node) {
   requireValue(Array.isArray(node.depends_on), 'depends_on must be an array');
+  const prereqs = node.rephrases && !node.depends_on.includes(node.rephrases)
+    ? [...node.depends_on, node.rephrases]
+    : node.depends_on;
   requireValue(
-    node.depends_on.every(id => tree.nodes.find(n => n.id === id)?.status === 'answered'),
+    prereqs.every(id => tree.nodes.find(n => n.id === id)?.status === 'answered'),
     'submit prerequisites first',
     409
   );
 }
-function markDownstream(tree, id) {
+function markDownstream(tree, id, exclude = new Set(), skipReview = new Set()) {
   const changed = new Set([id]);
   let count;
   do {
     count = changed.size;
     for (const node of tree.nodes)
-      if (node.id !== id && node.depends_on.some(dep => changed.has(dep))) {
+      if (
+        node.id !== id &&
+        !exclude.has(node.id) &&
+        (node.depends_on.some(dep => changed.has(dep)) ||
+          (node.rephrases && changed.has(node.rephrases)))
+      ) {
         changed.add(node.id);
-        node.status = 'needs_review';
+        if (!skipReview.has(node.id)) node.status = 'needs_review';
       }
   } while (changed.size !== count);
+}
+const effectiveSignature = targets =>
+  JSON.stringify((targets ?? []).map(t => [t.id, t.answer]));
+// Compare effective follow-up resolutions before vs after a mutation.
+// Whenever an ancestor's effective resolution changes (including reopen, publish, same-round confirmation or reverting to deferred),
+// mark other active nodes depending on that ancestor for review, protecting only the active rephrase chain itself
+// while still propagating through unrelated replaced intermediates to their live replacements.
+function markEffectiveRephraseImpact(beforeTree, nextTree, mutatedIds) {
+  const beforeMap = effectiveFollowups(beforeTree.nodes);
+  const afterMap = effectiveFollowups(nextTree.nodes);
+  const changedAncestors = new Set();
+  for (const n of nextTree.nodes) {
+    if (effectiveSignature(beforeMap.get(n.id)) !== effectiveSignature(afterMap.get(n.id))) {
+      changedAncestors.add(n.id);
+    }
+  }
+  if (!changedAncestors.size) return;
+  const byId = new Map(nextTree.nodes.map(n => [n.id, n]));
+  const replaced = replacedQuestionIds(nextTree.nodes);
+  const rephraseMutated = mutatedIds.filter(id => byId.get(id)?.rephrases);
+  const chainAncestors = id => {
+    const set = new Set();
+    for (let cur = byId.get(id); cur; cur = cur.rephrases ? byId.get(cur.rephrases) : null) {
+      set.add(cur.id);
+    }
+    return set;
+  };
+  for (const ancId of changedAncestors) {
+    // Protect only the rephrase chain(s) actually tied to this changed ancestor, never unrelated branches.
+    const protectedIds = new Set([ancId]);
+    for (const id of rephraseMutated) {
+      const chain = chainAncestors(id);
+      if (chain.has(ancId)) for (const member of chain) protectedIds.add(member);
+    }
+    for (const target of afterMap.get(ancId) ?? []) protectedIds.add(target.id);
+    for (const other of nextTree.nodes) {
+      if (protectedIds.has(other.id) || other.status !== 'answered') continue;
+      if (other.depends_on.includes(ancId)) {
+        if (!replaced.has(other.id)) other.status = 'needs_review';
+        markDownstream(nextTree, other.id, protectedIds, replaced);
+      }
+    }
+  }
 }
 export function editDecision(tree, body) {
   const next = prepare(tree, body.expected_revision),
@@ -265,7 +369,10 @@ export function editDecision(tree, body) {
   const changed = JSON.stringify(node.answer) !== JSON.stringify(body.answer);
   node.answer = structuredClone(body.answer);
   node.status = 'answered';
-  if (changed) markDownstream(next, node.id);
+  if (changed) {
+    markDownstream(next, node.id);
+    markEffectiveRephraseImpact(tree, next, [node.id]);
+  }
   next.revision++;
   return validateTree(next);
 }
@@ -275,6 +382,7 @@ export function reopenDecision(tree, body) {
   requireValue(node, 'unknown node');
   node.status = 'needs_review';
   markDownstream(next, node.id);
+  markEffectiveRephraseImpact(tree, next, [node.id]);
   next.revision++;
   return validateTree(next);
 }
@@ -290,6 +398,7 @@ export function submitRound(tree, body) {
       body.answers.every(a => wanted.some(n => n.id === a.id)),
     'submit every open question in this round'
   );
+  const updatedIds = [];
   for (const entry of body.answers) {
     const node = next.nodes.find(n => n.id === entry.id);
     ready(next, node);
@@ -297,8 +406,12 @@ export function submitRound(tree, body) {
     const changed = JSON.stringify(node.answer) !== JSON.stringify(entry.answer);
     node.answer = structuredClone(entry.answer);
     node.status = 'answered';
-    if (changed) markDownstream(next, node.id);
+    if (changed) {
+      markDownstream(next, node.id);
+      updatedIds.push(node.id);
+    }
   }
+  if (updatedIds.length) markEffectiveRephraseImpact(tree, next, updatedIds);
   next.revision++;
   return validateTree(next);
 }
@@ -318,6 +431,7 @@ export function publishRound(tree, body) {
   requireValue(Array.isArray(body.nodes), 'nodes must be an array');
   requireValue(body.nodes.length > 0, 'round needs at least one node');
   const candidates = structuredClone(body.nodes);
+  const states = decisionStates(tree.nodes);
   for (const n of candidates) {
     requireValue(n && typeof n === 'object' && !Array.isArray(n), 'new question must be an object');
     const label = nonempty(n.id) ? `new question ${n.id}` : 'new question without an id';
@@ -336,14 +450,29 @@ export function publishRound(tree, body) {
     if (n.rephrases !== undefined) {
       const previous = tree.nodes.find(node => node.id === n.rephrases);
       requireValue(
-        isUnclear(previous?.answer),
-        `${label}: rephrases must name a question marked unclear`
+        canRephrase(previous),
+        `${label}: rephrases must name an unclear question or a choice question with written text`
+      );
+      requireValue(
+        Array.isArray(n.depends_on) && n.depends_on.includes(n.rephrases),
+        `${label}: rephrases must also appear in depends_on`
       );
     }
     ready(tree, n);
+    // Old rounds must remain editable. Gate only new dependencies, not the
+    // explanation of a question the user could not answer.
+    for (const id of n.depends_on) {
+      requireValue(id === n.rephrases || states.get(id) === 'confirmed',
+        `${label}: ${id} is ${states.get(id)}; defer this branch or link a rephrase`, 409);
+    }
+    for (const id of n.recommendation?.source_ids ?? []) {
+      requireValue(!states.has(id) || states.get(id) === 'confirmed',
+        `${label}: ${id} cannot justify a recommendation until confirmed`, 409);
+    }
   }
   bindRecommendations(next, candidates);
   next.nodes.push(...candidates);
+  markEffectiveRephraseImpact(tree, next, candidates.map(c => c.id));
   next.current_round = body.round;
   next.revision++;
   return validateTree(next);
@@ -351,6 +480,12 @@ export function publishRound(tree, body) {
 export function finish(tree, body) {
   const next = prepare(tree, body.expected_revision);
   next.status = 'complete';
+  if (tree.core_ideas || !tree.nodes.some(n => n.id === 'core-ideas')) {
+    const confirmed = body.confirm_ideas === true;
+    requireValue(confirmed || body.items === undefined, '请明确确认核心想法');
+    next.core_ideas = { proposed: tree.core_ideas?.proposed ?? [], confirmed, items: confirmed ? body.items : [] };
+    validateIdeas(next);
+  }
   next.revision++;
   return next;
 }

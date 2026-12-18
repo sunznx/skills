@@ -1,11 +1,44 @@
 import { fingerprint } from './document.mjs';
-import { answerText, chapters } from '../assets/topics.mjs';
+import { decisionStates, supersededBy } from '../assets/answers.mjs';
+import { displayAnswer, chapterIdsByNode } from '../assets/topics.mjs';
 import { recommendationView } from './recommendations.mjs';
+
+function rephraseIndex(tree) {
+  const states = decisionStates(tree.nodes);
+  const superseded = supersededBy(tree.nodes);
+  return n => ({
+    ...(n.rephrases ? { rephrases: n.rephrases } : {}),
+    decision: states.get(n.id),
+    ...(states.get(n.id) === 'replaced' ? { replaced: true } : {}),
+    ...(superseded.has(n.id) ? { superseded_by: superseded.get(n.id).map(t => t.id) } : {})
+  });
+}
+
+// Full submitted evidence, without the interviewer's recommendations, replies or summaries.
+export function gapCheckContext(tree) {
+  const rephraseMeta = rephraseIndex(tree);
+  return {
+    session_id: tree.session_id,
+    revision: tree.revision,
+    topic: tree.topic,
+    questions: tree.nodes.map(n => ({
+      id: n.id,
+      question: n.question,
+      depends_on: n.depends_on,
+      ...rephraseMeta(n),
+      answer: n.answer,
+      selected_options: n.options
+        .filter(o => n.answer.option_ids.includes(o.id))
+        .map(({ id, label }) => ({ id, label }))
+    }))
+  };
+}
 
 // A bounded projection, never a second decision record. Explicitly flag abridged answers.
 export function interviewContext(tree) {
   const clip = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s);
-  const chapterByNode = new Map(chapters(tree).flatMap(c => c.nodes.map(n => [n.id, c.id])));
+  const chapterByNode = chapterIdsByNode(tree);
+  const rephraseMeta = rephraseIndex(tree);
   return {
     source: {
       session_id: tree.session_id,
@@ -20,7 +53,8 @@ export function interviewContext(tree) {
       round: n.round,
       status: n.status,
       depends_on: n.depends_on,
-      chapter_id: chapterByNode.get(n.id)
+      chapter_id: chapterByNode.get(n.id),
+      ...rephraseMeta(n)
     })),
     earlier_decisions: tree.nodes
       .filter(n => n.round < tree.current_round)
@@ -28,8 +62,9 @@ export function interviewContext(tree) {
         id: n.id,
         question: clip(n.question, 60),
         question_abridged: n.question.length > 60,
-        summary: clip(answerText(n), 160),
-        abridged: answerText(n).length > 160
+        summary: clip(displayAnswer(n), 160),
+        abridged: displayAnswer(n).length > 160,
+        ...rephraseMeta(n)
       })),
     recent_answers: tree.nodes
       .filter(n => n.round === tree.current_round)
@@ -40,6 +75,7 @@ export function interviewContext(tree) {
         status: n.status,
         depends_on: n.depends_on,
         chapter_id: chapterByNode.get(n.id),
+        ...rephraseMeta(n),
         answer: n.answer,
         selected_options: n.options.filter(o => n.answer?.option_ids.includes(o.id)),
         recommendation: recommendationView(tree, n)

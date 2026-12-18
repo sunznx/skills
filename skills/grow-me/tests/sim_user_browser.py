@@ -94,11 +94,14 @@ def run(work):
         ]
         time.sleep(2.5)  # Leave two page polling intervals before changing the stage.
         post('/round', {'round': 2, 'expected_revision': 1, 'nodes': [
-            node('followup', '如何验收报名入口？', deps=['channels'], round=2),
+            # A single choice the preset answers only in its own words.
+            node('followup', '如何验收报名入口？', deps=['channels'], round=2,
+                 options=[{'id': 'page', 'label': '看页面'}, {'id': 'mail', 'label': '看邮件'}]),
             node('extra', '还有哪些场地要求？', deps=['timing'], round=2),
         ]})
         plan = wait_receipt(start_wait(), 'request_plan')
         assert plan['plan_requested']
+        assert service.state()['nodes'][-2]['answer'] == {'option_ids': [], 'text': '先验收报名入口。'}
         assert service.state()['nodes'][-1]['answer'] == {'option_ids': [], 'text': '', 'deferred': True}
         time.sleep(2.5)
         control('offer')
@@ -135,7 +138,8 @@ def run(work):
         part('plan', 'plan', '<article id="W1" data-kind="work" data-requirements="R1" data-criteria="AC1">'
              '<h3>开发报名入口</h3><span data-field="status">planned</span><a href="#AC1">验收</a></article>')
         part('acceptance', 'acceptance', '<article id="AC1" data-kind="criterion" data-requirements="R1">'
-             '<h3>验收报名入口</h3><span data-field="status">unverified</span><a href="#R1">需求</a></article>')
+             '<h3>验收报名入口</h3><span data-field="status">unverified</span><a href="#R1">需求</a>'
+             '<span data-field="evidence" data-evidence="screenshot">证据：报名页截图</span></article>')
         compose(preview=False)
         control('ready', job_id=status['job_id'])
 

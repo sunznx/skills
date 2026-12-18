@@ -27,9 +27,10 @@ import {
 import { DocumentBridge } from './document.mjs';
 import { InterviewProgress, HEARTBEAT_INTERVAL_MS } from './progress.mjs';
 import { assistantConnection, assistantSilenceSeconds } from '../assets/presentation.mjs';
-import { interviewContext } from './context.mjs';
+import { gapCheckContext, interviewContext } from './context.mjs';
 import { recommendationView } from './recommendations.mjs';
 import { RuntimeLog } from './runtime-log.mjs';
+import { changeReviewer, reviewPreference } from './review-choice.mjs';
 
 // Chromium main: net/base/port_util.cc kRestrictedPorts, copied 2026-11-19 (excluding 0).
 const BROWSER_RESTRICTED_PORTS = new Set([
@@ -96,7 +97,7 @@ async function serve(arg, output) {
   const css = readFileSync(new URL('../assets/style.css', import.meta.url));
   const treeScript = readFileSync(new URL('../assets/tree.mjs', import.meta.url));
   const modules = new Map(
-    ['app.mjs', 'topics.mjs', 'presentation.mjs', 'answers.mjs'].map(name => [
+    ['app.mjs', 'ideas.mjs', 'topics.mjs', 'presentation.mjs', 'answers.mjs', 'agent-catalog.mjs'].map(name => [
       '/' + name,
       readFileSync(new URL('../assets/' + name, import.meta.url))
     ])
@@ -112,7 +113,34 @@ async function serve(arg, output) {
   );
   const waiters = new Set();
   const aiWaiters = new Set();
+  const sseClients = new Set();
   const instanceId = randomUUID();
+  let stateCache = { revision: -1, buf: null };
+  let guidanceCache = { revision: -1, buf: null };
+  function invalidateCaches() {
+    stateCache = { revision: -1, buf: null };
+    guidanceCache = { revision: -1, buf: null };
+  }
+  function broadcastChange(kind = 'state') {
+    if (!sseClients.size || closing) return;
+    const payload = `event: change\ndata: ${JSON.stringify({
+      kind,
+      revision: tree.revision,
+      doc_sequence: documents?.sequence ?? 0,
+      instance_id: instanceId
+    })}\n\n`;
+    for (const client of [...sseClients]) {
+      if (client.destroyed || client.writableEnded) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(payload);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
   const appVersion = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8')
   ).version;
@@ -129,6 +157,7 @@ async function serve(arg, output) {
       for (const waiter of aiWaiters)
         if (progress.eventsAfter(waiter.afterSequence, waiter.afterRevision).length)
           waiter.done('event');
+      broadcastChange('user_event');
     }
   });
   const heartbeatSweep = setInterval(() => progress.sweep(), 1000);
@@ -140,12 +169,62 @@ async function serve(arg, output) {
     writeFileSync(temp, JSON.stringify(next, null, 2) + '\n', 'utf8');
     renameSync(temp, stateFile);
     tree = next;
+    invalidateCaches();
     documents?.onMutation();
     progress.onMutation(cause);
+    broadcastChange(cause ?? 'state');
     for (const waiter of [...waiters]) {
       const result = roundResult(tree, waiter.round);
       if (result) waiter.done(result);
     }
+  }
+  function gapCheck(data) {
+    const status = progress.gapCheck;
+    if (data.expected_revision !== tree.revision || tree.status !== 'active' || progress.planRequested)
+      throw new InputError('访谈已变化或已要求先出方案，请丢弃查漏结果。', 409);
+    if (data.action === 'enable') {
+      if (status || documents.phase === 'offered')
+        throw new InputError('已设置查漏或已到保存页，请先核对进度。', 409);
+      // Enabling must not change the revision that browser-local drafts belong to.
+      runtimeLog.recordGapCheck('enabled', tree.revision);
+      broadcastChange('gap_check');
+      return;
+    }
+    if (data.action === 'skip' && status === 'enabled') {
+      runtimeLog.recordGapCheck('skipped', tree.revision);
+      broadcastChange('gap_check');
+      return;
+    }
+    if (tree.nodes.some(n => n.status !== 'answered'))
+      throw new InputError('请先提交并复核全部问题。', 409);
+    if (data.action === 'start') {
+      if (status !== 'enabled' && (status || documents.phase !== 'offered'))
+        throw new InputError('仅在收尾时查漏一次。', 409);
+      // Withdraw an outstanding offer and invalidate old save requests before notifying the host.
+      const fromOffer = documents.phase === 'offered';
+      const next = { ...tree, revision: tree.revision + 1 };
+      if (data.ideas !== undefined && !fromOffer) next.core_ideas = { proposed: data.ideas };
+      save(next, fromOffer ? 'gap_check' : null);
+      if (!fromOffer) runtimeLog.recordGapCheck('checking', tree.revision);
+      progress.renewWorkLease();
+      return;
+    }
+    if (status !== 'checking') throw new InputError('当前没有进行中的查漏。', 409);
+    if (['ask', 'clear'].includes(data.action) && runtimeLog.reviewer?.stage !== 'reviewed')
+      throw new InputError('尚未取得所选审查者的结果，可以跳过或标记不可用。', 409);
+    if (data.action === 'ask') {
+      if (!Array.isArray(data.nodes) || data.nodes.length < 1 || data.nodes.length > 3)
+        throw new InputError('查漏只补问一轮，每轮 1–3 题。');
+      save(publishRound(tree, data));
+      runtimeLog.recordGapCheck('asked', tree.revision);
+    } else {
+      if (!['clear', 'unavailable', 'skip'].includes(data.action))
+        throw new InputError('未知查漏操作。');
+      runtimeLog.recordGapCheck(data.action === 'skip' ? 'skipped' : data.action, tree.revision);
+      documents.control({ action: 'offer', expected_revision: tree.revision });
+      if (data.action === 'skip') progress.userEvent('reviewer');
+    }
+    progress.renewWorkLease();
   }
   function requestPlan(data) {
     if (tree.status !== 'active' || progress.planRequested)
@@ -180,6 +259,7 @@ async function serve(arg, output) {
     const next = answers.length
       ? submitRound(tree, { ...data, answers })
       : { ...tree, revision: tree.revision + 1 };
+    delete next.core_ideas;
     save(next, 'request_plan');
   }
   function json(res, status, value) {
@@ -244,6 +324,12 @@ async function serve(arg, output) {
     for (const waiter of [...waiters])
       waiter.done({ status: 'closed', round: waiter.round, revision: tree.revision });
     for (const waiter of aiWaiters) waiter.done('service_closed');
+    for (const client of [...sseClients]) {
+      try {
+        client.end();
+      } catch {}
+    }
+    sseClients.clear();
     server.close();
     server.closeIdleConnections();
     setTimeout(() => server.closeAllConnections(), 1000).unref();
@@ -253,8 +339,11 @@ async function serve(arg, output) {
     save,
     file: documentFile,
     stop,
-    onEvent: (event, detail) => runtimeLog.append(event, detail)
+    onEvent: (event, detail) => runtimeLog.append(event, detail),
+    onChange: () => broadcastChange('document')
   });
+  if (tree.status === 'active' && tree.core_ideas && !['checking', 'enabled'].includes(progress.gapCheck))
+    documents.control({ action: 'offer', expected_revision: tree.revision });
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
@@ -263,7 +352,7 @@ async function serve(arg, output) {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
           'content-security-policy':
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
         });
         return res.end(page);
       }
@@ -295,10 +384,42 @@ async function serve(arg, output) {
         });
         return res.end(mascotImages.get(url.pathname));
       }
-      if (req.method === 'GET' && url.pathname === '/document/status')
-        return json(res, 200, documents.status());
-      if (req.method === 'GET' && url.pathname === '/progress')
-        return json(res, 200, progress.status());
+      if (req.method === 'GET' && url.pathname === '/events') {
+        if (closing) return json(res, 503, { error: 'service closing' });
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store',
+          connection: 'keep-alive',
+          'x-grow-me-instance': instanceId
+        });
+        res.write(
+          `event: ready\ndata: ${JSON.stringify({
+            revision: tree.revision,
+            doc_sequence: documents.sequence,
+            instance_id: instanceId
+          })}\n\n`
+        );
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/document/status') {
+        const status = documents.status();
+        const preference = reviewPreference(runtimeLog.reviewer, tree.session_id);
+        if (preference && ['asked', 'clear'].includes(runtimeLog.gapCheck?.status))
+          status.reviewer_preference = preference;
+        return json(res, 200, status);
+      }
+      if (req.method === 'GET' && url.pathname === '/progress') {
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-grow-me-instance': instanceId,
+          'x-grow-me-revision': String(tree.revision),
+          'x-grow-me-doc-seq': String(documents.sequence)
+        });
+        return res.end(JSON.stringify(progress.status()));
+      }
       if (req.method === 'GET' && url.pathname === '/document/wait')
         return documents.wait(req, res, Number(url.searchParams.get('after') ?? 0), waitMs, json);
       if (req.method === 'GET' && url.pathname === '/document') {
@@ -331,15 +452,61 @@ async function serve(arg, output) {
         });
         return res.end(content);
       }
-      if (req.method === 'GET' && url.pathname === '/state') return json(res, 200, tree);
-      if (req.method === 'GET' && url.pathname === '/guidance')
-        return json(res, 200, {
-          session_id: tree.session_id,
-          revision: tree.revision,
-          recommendations: Object.fromEntries(
-            tree.nodes.filter(n => n.recommendation).map(n => [n.id, recommendationView(tree, n)])
-          )
+      if (req.method === 'GET' && url.pathname === '/state') {
+        const etag = `"${instanceId}:${tree.revision}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, {
+            etag,
+            'cache-control': 'no-store',
+            'x-grow-me-instance': instanceId
+          });
+          return res.end();
+        }
+        if (stateCache.revision !== tree.revision || !stateCache.buf) {
+          stateCache = { revision: tree.revision, buf: Buffer.from(JSON.stringify(tree)) };
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          etag,
+          'x-grow-me-instance': instanceId
         });
+        return res.end(stateCache.buf);
+      }
+      if (req.method === 'GET' && url.pathname === '/guidance') {
+        const etag = `"${instanceId}:${tree.revision}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, {
+            etag,
+            'cache-control': 'no-store',
+            'x-grow-me-instance': instanceId
+          });
+          return res.end();
+        }
+        if (guidanceCache.revision !== tree.revision || !guidanceCache.buf) {
+          guidanceCache = {
+            revision: tree.revision,
+            buf: Buffer.from(
+              JSON.stringify({
+                session_id: tree.session_id,
+                revision: tree.revision,
+                recommendations: Object.fromEntries(
+                  tree.nodes
+                    .filter(n => n.recommendation)
+                    .map(n => [n.id, recommendationView(tree, n)])
+                )
+              })
+            )
+          };
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          etag,
+          'x-grow-me-instance': instanceId
+        });
+        return res.end(guidanceCache.buf);
+      }
       if (req.method === 'GET' && url.pathname === '/recovery') {
         const ai = progress.status().ai;
         return json(res, 200, {
@@ -366,6 +533,12 @@ async function serve(arg, output) {
       }
       if (req.method === 'GET' && url.pathname === '/context')
         return json(res, 200, interviewContext(tree));
+      if (req.method === 'GET' && url.pathname === '/gap-check') {
+        if (tree.status !== 'active' || progress.gapCheck !== 'checking' ||
+            !['ready', 'running', 'reviewed'].includes(runtimeLog.reviewer?.stage))
+          throw new InputError('请先选择并核对审查者。', 409);
+        return json(res, 200, gapCheckContext(tree));
+      }
       if (req.method === 'GET' && url.pathname === '/wait') {
         const round = Number(url.searchParams.get('round'));
         if (!Number.isInteger(round) || round < 1)
@@ -428,7 +601,9 @@ async function serve(arg, output) {
             ownerPid: data.owner_pid
           };
           if (url.pathname === '/ai/wait') return waitForAiEvent(res, cursor);
-          return json(res, 200, progress.checkIn(cursor));
+          const checked = progress.checkIn(cursor);
+          broadcastChange('ai_check');
+          return json(res, 200, checked);
         }
         if (['/ai/heartbeat', '/ai/telemetry', '/ai/work'].includes(url.pathname)) {
           if (
@@ -466,6 +641,7 @@ async function serve(arg, output) {
                 ownerPid: data.owner_pid,
                 reason: data.reason
               });
+            broadcastChange('heartbeat');
             return json(res, 200, {
               session_id: tree.session_id,
               revision: tree.revision,
@@ -505,20 +681,24 @@ async function serve(arg, output) {
           )
             throw new InputError('invalid work timing', 400);
           if (data.action === 'start') {
+            const targeted = data.targeted === true && data.final_round !== true;
+            const pending = tree.nodes.some(n => n.round === tree.current_round && n.status === 'pending');
             if (
               tree.status !== 'active' ||
-              !tree.nodes.some(n => n.round === tree.current_round && n.status === 'pending') ||
+              progress.planRequested || documents.phase === 'offered' ||
               tree.nodes.some(n => n.status === 'needs_review') ||
-              data.final_round !== true
+              (targeted ? pending || progress.gapCheck === 'checking' : !pending || data.final_round !== true)
             )
               throw new InputError(
-                'code reading belongs to the final-round user-answer window',
+                'use targeted reads between rounds or final-round reads while answering',
                 409
               );
             if (progress.work.has(data.operation_id))
               throw new InputError('work already started', 409);
-            progress.work.set(data.operation_id, Date.now());
+            const mode = targeted ? 'fact' : 'final';
+            progress.work.set(data.operation_id, { at: Date.now(), mode, revision: tree.revision });
             runtimeLog.append('code_read_start', {
+              mode,
               revision: tree.revision,
               operation_id: data.operation_id
             });
@@ -528,7 +708,9 @@ async function serve(arg, output) {
             runtimeLog.append('code_read_end', {
               revision: tree.revision,
               operation_id: data.operation_id,
-              elapsed_ms: Date.now() - started,
+              mode: started.mode,
+              start_revision: started.revision,
+              elapsed_ms: Date.now() - started.at,
               exit_code: Number.isInteger(data.exit_code) ? data.exit_code : null
             });
             progress.work.delete(data.operation_id);
@@ -537,7 +719,36 @@ async function serve(arg, output) {
         }
         if (!(url.pathname === '/document/control' && data.action === 'close'))
           assertWritable(tree);
+        if (url.pathname === '/reviewer' || url.pathname === '/ai/reviewer') {
+          const fromHost = url.pathname === '/ai/reviewer';
+          const current = progress.status().reviewer;
+          if (!current || data.expected_revision !== tree.revision ||
+              (fromHost && (req.headers.origin || data.expected_instance_id !== instanceId)))
+            throw new InputError('查漏状态已变，请重新短查。', 409);
+          const next = changeReviewer(current, data, fromHost);
+          runtimeLog.recordReviewer(next, tree.revision);
+          if (!fromHost) progress.userEvent('reviewer');
+          broadcastChange('reviewer');
+          return json(res, 200, { reviewer: next });
+        }
+        if (url.pathname === '/gap-check') {
+          gapCheck(data);
+          return json(res, 200, { revision: tree.revision, gap_check: progress.gapCheck });
+        }
+        if (progress.gapCheck === 'checking' && ['/round', '/finish'].includes(url.pathname))
+          throw new InputError('请通过 /gap-check 提交本次结果或跳过查漏。', 409);
         if (url.pathname === '/document/control') {
+          if (data.action === 'offer' && ['enabled', 'checking'].includes(progress.gapCheck))
+            throw new InputError('请先通过 /gap-check 开始或结束本次查漏。', 409);
+          if (data.action === 'offer' && data.ideas !== undefined) {
+            if (progress.planRequested || data.expected_revision !== tree.revision ||
+                tree.status !== 'active' || tree.nodes.some(n => n.status !== 'answered'))
+              throw new InputError('请按最新回答重新收尾，提前结束时不再发起确认。', 409);
+            save({ ...tree, revision: tree.revision + 1, core_ideas: { proposed: data.ideas } });
+            data.expected_revision = tree.revision;
+          }
+          if (data.action === 'save' && data.confirm_ideas === true && req.headers.origin !== allowedOrigin)
+            throw new InputError('请在访谈页面确认核心想法。', 403);
           const result = documents.control(data);
           if (['save', 'retry'].includes(data.action)) progress.userEvent(data.action);
           else if (data.action !== 'close') progress.renewWorkLease();
@@ -559,7 +770,7 @@ async function serve(arg, output) {
           save(publishRound(tree, data));
           progress.renewWorkLease();
         } else if (url.pathname === '/finish') {
-          save(finish(tree, data));
+          save(finish(tree, { expected_revision: data.expected_revision }));
           for (const waiter of aiWaiters) waiter.done('session_finished');
           json(res, 200, { status: 'complete', revision: tree.revision });
           setImmediate(stop);
