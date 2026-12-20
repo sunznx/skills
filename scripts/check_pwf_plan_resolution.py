@@ -18,7 +18,6 @@ from pathlib import Path
 
 # Wording that restates plan resolution locally; each one drifted before.
 FORBIDDEN = (
-    "pwf-artifact/references",
     "plan-resolution.md",
     "stop rather than choosing one",
     "If multiple plans exist",
@@ -32,8 +31,6 @@ FORBIDDEN = (
 PLAN_FILES = {"task_plan.md", "findings.md", "progress.md", "spec.md", "handoff.md", "in-your-own-words.md"}
 # Plan subdirectories named by content because several skills read or write them.
 SHARED_PLAN_DIRS = {"tickets", "research"}
-# Only pwf-artifact saves what the user hands it.
-OWNED_PLAN_DIRS = {"artifacts": "pwf-artifact"}
 PROJECT_ENTRIES = {"issue-tracker.md", "triage-labels.md", "domain.md", "lint.md", "adr", "out-of-scope", "birdview", "lint", ".active_plan"}
 
 PLAN_PATH = re.compile(r"(?:<PLAN_DIR>|\$PLAN_DIR|\$\{PLAN_DIR\})/([^\s`\"')/]+)")
@@ -54,11 +51,7 @@ def main() -> int:
             if phrase in text:
                 errors.append(f"{path}: restates plan resolution ({phrase!r}); say `planning-with-files` selects the plan")
         for entry in PLAN_PATH.findall(text):
-            if entry in OWNED_PLAN_DIRS:
-                ok = OWNED_PLAN_DIRS[entry] == owner
-            else:
-                ok = entry in PLAN_FILES or entry in SHARED_PLAN_DIRS or entry in names
-            if not ok:
+            if entry not in PLAN_FILES and entry not in SHARED_PLAN_DIRS and entry not in names:
                 errors.append(f"{path}: <PLAN_DIR>/{entry} is not a plan file; keep this skill's output in <PLAN_DIR>/{owner}/")
         for entry in PROJECT_PATH.findall(text):
             if entry not in PROJECT_ENTRIES and not entry.startswith(("<", "*")):

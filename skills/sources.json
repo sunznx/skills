@@ -285,11 +285,6 @@
       "base_tree": "8772a89f74943327faafd692747b6cd778af7cca"
     },
     {
-      "name": "pwf-artifact",
-      "managed": false,
-      "note": "本地维护，显式保存 PWF 任务产物"
-    },
-    {
       "name": "recall",
       "managed": false,
       "note": "本地维护，从 PWF 计划和 git 现状重建工作上下文并报告漂移"
