@@ -13,7 +13,7 @@ function fixture(platform = process.platform) {
   const bin = path.join(root, 'bin');
   mkdirSync(bin);
   const marker = path.join(root, 'opened.json');
-  const env = { ...process.env, AM_HOME: path.join(root, 'home'), AM_NO_UPDATE_CHECK: '1', AM_TEST_OPEN_LOG: marker, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  const env = { ...process.env, AM_HOME: path.join(root, 'home'), AM_NO_UPDATE_CHECK: '1', AM_TEST_OPEN_LOG: marker, PATH: bin };
   delete env.CI;
   delete env.AM_NO_OPEN;
   const opener = path.join(bin, platform === 'darwin' ? 'open' : 'xdg-open');

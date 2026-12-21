@@ -15389,7 +15389,7 @@ async function startServer({ home, port = DEFAULT_PORT, lan = false, publicUrl, 
   const publicOrigin = publicUrl === void 0 ? null : publicUrlOrigin(publicUrl);
   if (tailscale && (lan || publicOrigin)) throw new ServeError("--tailscale cannot be combined with --lan or --public-url");
   const tail = tailscale ? tailscaleTarget(tailscaleStatus ? tailscaleStatus() : readTailscaleStatus()) : null;
-  const listenHost = tail ? bindHost ?? tail.address : lan ? LAN_BIND : HOST;
+  const listenHost = bindHost ?? (tail ? tail.address : lan ? LAN_BIND : HOST);
   const allowedHosts = [...addresses, ...publicOrigin ? [new URL(publicOrigin).host] : [], ...tail ? [tail.address, tail.host] : []];
   const running = readServeInfo(home);
   if (running && await listening(running.port, running.host)) throw new ServeError(`am serve is already running on ${running.baseUrl ?? `http://${HOST}:${running.port}`} (pid ${running.pid}); stop it first`);
@@ -15405,7 +15405,7 @@ async function startServer({ home, port = DEFAULT_PORT, lan = false, publicUrl, 
   if (tail) allowedHosts.push(`${tail.host}:${actual}`);
   const baseUrl = publicOrigin ?? (tail ? new URL(`http://${tail.host}:${actual}`).origin : `http://${lan ? addresses[0] : HOST}:${actual}`);
   try {
-    writeInfo(home, { pid: process.pid, port: actual, secret, startedAt: Date.now(), baseUrl, ...tail ? { host: listenHost } : {} });
+    writeInfo(home, { pid: process.pid, port: actual, secret, startedAt: Date.now(), baseUrl, ...(tail || bindHost ? { host: listenHost } : {}) });
   } catch (e) {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
@@ -15421,7 +15421,56 @@ async function startServer({ home, port = DEFAULT_PORT, lan = false, publicUrl, 
     });
     return closed;
   };
+  if (lan && bindHost) {
+    const idle = setTimeout(close, 60 * 60 * 1000);
+    server.on("request", (req, res) => res.once("finish", () => {
+      if (res.statusCode === 200) idle.refresh();
+    }));
+    server.on("close", () => clearTimeout(idle));
+  }
   return { port: actual, secret, close, baseUrl, addresses, lan, tailscale: !!tail, secretPath: tail && !secretFile ? join13(home, "serve-secret") : secretFile };
+}
+function previewHost() {
+  const interfaces = Object.fromEntries(Object.entries(networkInterfaces()).filter(([name]) =>
+    !/^(docker|br-|veth|virbr|podman|tailscale|utun|tun\d|tap\d|wg\d)/i.test(name)
+  ));
+  const host = lanIPv4Addresses(interfaces).find(address => lanRank(address) < 3);
+  if (!host) throw new ServeError("No private LAN IPv4 address available");
+  return host;
+}
+function previewHome(env, pages, host) {
+  const key = createHash3("sha256").update(pages).digest("hex");
+  return join13(amHome(env), "lan", host, key);
+}
+async function previewLink(file, { env, io }) {
+  const host = previewHost();
+  const pages = dirname4(resolve7(file));
+  const home = previewHome(env, pages, host);
+  const name = basename5(file);
+  if (!validFileName(name) || !await resolvePage(home, "pages", name, pages)) {
+    throw new ServeError("--lan requires a regular .html output file");
+  }
+  const info = readServeInfo(home);
+  if (!info || info.host !== host || !await listening(info.port, host)) {
+    await new Promise((ready, fail) => {
+      const worker = spawn4(process.execPath, [io.scriptPath, "__lan", pages], {
+        detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env
+      });
+      worker.once("error", fail);
+      worker.once("exit", () => fail(new ServeError("LAN preview exited before startup")));
+      worker.once("message", ({ error }) => {
+        worker.disconnect();
+        worker.unref();
+        if (error) fail(new ServeError(error));
+        else ready();
+      });
+    });
+  }
+  const link = serveLink(home, file, pages);
+  if (!link || new URL(link).hostname !== host) throw new ServeError("LAN preview unavailable");
+  const response = await fetch(link, { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new ServeError(`LAN preview returned HTTP ${response.status}`);
+  return link;
 }
 async function runServe({ home, port, lan = false, publicUrl, secretFile, tailscale = false, pagesDir: pagesDir2, print, fail }) {
   let srv;
@@ -15484,6 +15533,7 @@ Usage:
 - -o names an output file, for example -o page.html; it does not name a folder.
 - Output goes to ~/.answer-me-with-html/pages/ by default (change it with the AM_HOME environment variable).
 - A page with STE, code or ref warnings does not open. Fix the draft and render again with --replace <page>: the earlier page is deleted once the new one is written.
+- Add --lan to render, patch or video for a signed HTTP link on the private LAN address. The preview stops after an hour of inactivity. --no-open still prints the link.
 - Set auto-open, the default theme and more with am config; --open / --no-open apply to this run only.
 - am patch reads the source draft from the page's hidden #am-source, changes only the ## section that --panel names, and writes the page back to the same path.`;
 var FORMAT = `Draft format (extended Markdown)
@@ -15696,7 +15746,7 @@ ${USAGE}`);
   if (opts.version) return print(VERSION), 0;
   if (opts.help || !cmd) return print(USAGE), 0;
   const themes2 = loadThemes(amHome(env));
-  const ctx = { print, fail, env, io, themes: themes2 };
+  const ctx = { print, fail, env, io, themes: themes2, lan: opts.lan };
   switch (cmd) {
     case "render":
       return withSource(arg, io, fail, (src, baseDir, from) => cmdRender(src, opts, ctx, baseDir, from));
@@ -15716,6 +15766,19 @@ ${USAGE}`);
       return cmdClean(opts, { print, fail, env });
     case "serve":
       return cmdServe(opts, ctx);
+    case "__lan": {
+      if (!process.send) return 2;
+      try {
+        const host = previewHost();
+        const home = previewHome(env, arg, host);
+        await startServer({ home, pagesDir: arg, port: 0, lan: true, lanAddresses: [host], bindHost: host });
+        process.send({ ready: true });
+        return 0;
+      } catch (e) {
+        process.send({ error: e.message });
+        return 1;
+      }
+    }
     case "__update-check":
       return await runUpdateCheck(amHome(env)) ? 0 : 1;
     case "list":
@@ -16254,7 +16317,7 @@ function emit(result, file, ctx, { note: note2 = "", fallback, inPlace, pages, m
   if (!saved) return null;
   print(`\u2713 ${saved.file}`);
   if (saved.notice) print(saved.notice);
-  const link = serveLink(amHome(env), saved.file, pages);
+  const link = !ctx.lan && serveLink(amHome(env), saved.file, pages);
   if (link) print(`  link: ${link}`);
   print(`  ${summaryLine(result)}${note2}`);
   if (result.stats.code?.length) print(`  code embedded from: ${result.stats.code.join(", ")}`);
@@ -16304,9 +16367,19 @@ function summaryLine(result) {
   return `${meta.template} \xB7 ${meta.theme} \xB7 ${count(stats.panels, "panel")}${comps ? ` \xB7 ${comps}` : ""}`;
 }
 var count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-function finish(file, opts, config, ctx) {
+async function finish(file, opts, config, ctx) {
   printHints(config, ctx);
-  if (shouldOpen(opts, ctx.env, config.values)) (ctx.io.open ?? openFile)(file);
+  let target = file;
+  if (opts.lan) {
+    try {
+      target = await previewLink(file, ctx);
+      ctx.print(`  link: ${target}`);
+    } catch (e) {
+      ctx.fail(`! Could not serve ${file} on the LAN: ${e.message}`);
+      return 1;
+    }
+  }
+  if (shouldOpen(opts, ctx.env, config.values)) (ctx.io.open ?? openFile)(target);
   return 0;
 }
 function printHints(config, { env, io, print }) {
@@ -16582,9 +16655,9 @@ function omarchyLauncher(env) {
 function recoverOmarchySession(env) {
   if (env.WAYLAND_DISPLAY && env.XDG_RUNTIME_DIR && env.HYPRLAND_INSTANCE_SIGNATURE) return;
   const runtime = `/run/user/${process.getuid()}`;
-  if (!env.XDG_RUNTIME_DIR && existsSync8(join14(runtime, "bus"))) env.XDG_RUNTIME_DIR = runtime;
+  const sessionEnv = !env.XDG_RUNTIME_DIR && existsSync8(join14(runtime, "bus")) ? { ...env, XDG_RUNTIME_DIR: runtime } : env;
   const session = spawnSync3("systemctl", ["--user", "show-environment"], {
-    env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2e3,
+    env: sessionEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2e3,
   });
   if (session.status !== 0) return;
   const allowed = new Set([
@@ -16599,6 +16672,7 @@ function recoverOmarchySession(env) {
     const name = line.slice(0, separator);
     if (allowed.has(name)) env[name] ||= line.slice(separator + 1);
   }
+  if (sessionEnv.XDG_RUNTIME_DIR) env.XDG_RUNTIME_DIR ||= sessionEnv.XDG_RUNTIME_DIR;
 }
 function openFile(file) {
   const [cmd, args] = process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", file]] : ["xdg-open", [file]];
@@ -16610,7 +16684,7 @@ function openFile(file) {
   if (launcher) {
     recoverOmarchySession(env);
     if (env.WAYLAND_DISPLAY) {
-      const result = spawnSync3(launcher, [pathToFileURL(file).href], options);
+      const result = spawnSync3(launcher, [file.startsWith("http://") ? file : pathToFileURL(file).href], options);
       if (result.status === 0) return;
       if (result.error?.code === "ETIMEDOUT" || result.signal) {
         process.stderr.write(`! Could not open ${file}: omarchy-launch-browser: ${reason(result)}\n`);

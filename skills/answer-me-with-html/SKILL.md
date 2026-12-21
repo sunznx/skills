@@ -53,7 +53,7 @@ Apply this mode only when the context contains the `[answer-me-with-html always-
 - Whenever this turn gives a conclusion, summary, plan, comparison, review or explanation, attach a page.
 - Do not skip it because "the answer is short". If there is a conclusion, produce a page.
 - For everyday conclusions use a small page with 2–4 panels: one callout with the conclusion, plus one table or one diagram. Layout advice for a new answer, not a content budget (see section 4). Do not add panels just to fill space.
-- Render with `--no-open`, so no browser window interrupts the user. The user opens the page by clicking the path at the end of the reply.
+- Render with `--no-open`, so no browser window interrupts the user. The user opens the page by clicking the LAN link at the end of the reply.
 - Order: render the page first, then write the text reply. The reply is the last thing in the turn, with the page link on its last line (see step 5). Do not write the reply and then call `am render`. The one call that may come after the reply is the choice tool that puts the page's asks to the user, when your host can ask questions: write the reply first, so the user holds the link before answering (see step 5).
 - The internal-report rule of step 1 applies here too: a delegated report that inherits the always-on rule renders no page, unless the delegated task explicitly asks for one.
 - Produce no page for small talk, one or two sentences with no conclusion, pure command output, or when the user asks for plain text.
@@ -74,6 +74,8 @@ On every other host the token is left as it stands or comes out empty. There, be
 
 Write the draft to the selected artifact directory, then pass its absolute path and an explicit `-o` HTML file path to `render` or `video`. Use descriptive names for separate topics; reuse the same paths when revising one answer. Keep the working directory at the user's project root so code references still resolve there. CLI settings and shared caches retain their existing locations.
 
+Pass `--lan` to every user-facing `render`, `patch` and `video` command, including retries, always-on replies and runs with automatic opening disabled. Omit it for private internal renders. The CLI serves signed links on a private IPv4 address for one hour of inactivity. Anyone with the URL and network access can read the page over plain HTTP. Share it only on a trusted LAN.
+
 For normal user-facing pages and video players, omit both `--open` and `--no-open` so the existing `open` setting controls opening; keep this behavior on retries and patches. Use `--no-open` only when the user explicitly requests no opening, the always-on reminder above is present, or generating an internal test artifact that will not be delivered as the answer. Proactively making a page under the normal trigger rules does not activate always-on mode. Use `--open` when the user explicitly requests opening this output.
 
 1. First list 3–8 panels in your head. Each panel answers one sub-question only. Layout advice for a new answer, not a content budget (see section 4).
@@ -93,31 +95,27 @@ title: Title
 A -> B: label
 ```
 AM_EOF
-node "${CLAUDE_SKILL_DIR}/scripts/am.mjs" render "$PLAN_DIR/answer-me-with-html/topic.md" -o "$PLAN_DIR/answer-me-with-html/topic.html"
+node "${CLAUDE_SKILL_DIR}/scripts/am.mjs" render "$PLAN_DIR/answer-me-with-html/topic.md" --lan -o "$PLAN_DIR/answer-me-with-html/topic.html"
 ````
 
 4. Read the output:
    - `✓ <path>`: success. Whether the browser opens automatically depends on the user's settings (`am config`); `--no-open` affects only this run. A page with STE or code warnings never opens automatically.
    - If opening is in question, first run `am config get open` and inspect the actual command for `--no-open`. That flag overrides `open=on`; fix an unintended override before investigating the CLI or changing settings. With `--no-open`, report the page as saved; claim it was opened only after a separate opening command succeeds.
    - Opening waits for the operating system command. `! Could not open ...` means the page was saved but opening failed; report that failure. Verify this behavior after CLI changes with `node --test <skill-dir>/tests/open-file.test.mjs`.
-   - On Omarchy, the CLI uses `omarchy-launch-browser` and fills missing Wayland session variables from the same user's systemd manager. If no desktop session is available, hand back the saved page path to open from the desktop. A successful launch command confirms the handoff to the browser. Claim that a tab became active only after observing it.
+   - On Omarchy, the CLI uses `omarchy-launch-browser` and fills missing Wayland session variables from the same user's systemd manager. If no desktop session is available, return the LAN link for manual opening. A successful launch command confirms the handoff to the browser. Claim that a tab became active only after observing it.
    - `✗ L<line> …` + `Correct example:`: no page was written. The CLI lists every error of the draft at once, in line order (`✗ n errors in the draft`). Read all of them, fix each flagged line following its example, then render again.
-   - Draft errors refer to the Markdown file in the artifact directory. Edit only the flagged lines there, then run `am render <draft-path> -o <html-path>` with the same absolute paths. Keep the source draft beside the page.
+   - Draft errors refer to the Markdown file in the artifact directory. Edit only the flagged lines there, then run `am render <draft-path> --lan -o <html-path>` with the same absolute paths. Keep the source draft beside the page.
    - `code n warnings`: a code block is longer than 40 lines, or a diff hunk has a different number of lines than its `@@` header says. Cut the block or fix the header to the lines that make the point and render again, or keep it if every line matters.
    - `STE n warnings`: rewrite the flagged lines as suggested, then render again. Retry at most 2 rounds; if warnings remain, keep the last page and say so.
    - When rendering again after a `✓`, reuse the same quoted `-o` HTML file path to overwrite it in place.
    - `! Cleanup hint: …` or `! Update hint: …`: pass it on to the user in one sentence at the end of the reply, and ask whether to clean up / update. **Do not run am clean or the update command yourself**; wait until the user agrees. The CLI throttles these: the cleanup hint appears at most once every 7 days, the update hint at most once every 3 days.
 5. Reply in the terminal with only 2–3 lines: one core conclusion + the page link. The 2–3 line limit is for replies to the user. If a parent agent asked for the page, also return the verification details it asked for (step 1), in full. Do not paste the draft or the HTML back into the terminal. Write this reply after the render, as the last step of the turn: render the page first, then reply. No tool call comes after the reply, except the choice tool that puts the page's asks to the user: when the page has asks and your host can ask questions (Claude Code's AskUserQuestion), write this reply first — the page link on its last line — and call that tool right after it, so the user opens the page before answering. Asking first leaves the user answering questions about a page they have not seen. That tool shows the question and the option labels as text: an option preview stays on the page and does not reach the user there, so do not rely on it when the choice goes through that tool.
-   If the render output has a `link:` line, the user runs `am serve`: use that URL as the page link instead, with the URL as the label too, and skip the local-file links below. Never start `am serve` yourself; only the user starts it.
-   Otherwise, in DeepSeek Harness, write a Markdown link directly to the absolute path from the `✓` line, with the path as the label too: `[C:/Users/Name/My Pages/page.html](<C:/Users/Name/My Pages/page.html>)` on Windows or `[/abs/path.html](</abs/path.html>)` on macOS/Linux. Use forward slashes on Windows and angle brackets around the destination so spaces work. These path links open the Document Preview panel.
-   In other hosts, write the page link as a Markdown link to a `file://` URL, with the URL as the label too: `[file:///abs/path.html](file:///abs/path.html)`. Take the absolute path from the `✓` line and add `file://` in front; do not percent-encode it. GUI hosts (Codex, Antigravity) render this as a clickable link, and a terminal still shows the full URL.
-   If you have a `present` tool (DeepSeek Harness), call it with the absolute path from the `✓` line before you reply, so the user can open the page from a card in the app. Still end the reply with the link.
-   If you have an in-app browser tool (such as `open_in_codex` in OpenAI Codex), the render output has a `link:` line, and `am config get open` is not `off`, call that tool with the link (`open_in_codex`: `target: { type: "browser", url: "<link>" }`) so the user sees the page in the app's browser panel. Still end the reply with the link.
+   Use the exact `link:` URL as both the label and destination of the final Markdown link. The CLI opens that URL when automatic opening is enabled. Do not open a second browser tab or start `am serve` manually. If LAN publication fails, report the error and the saved file path. Never substitute a loopback or file URL for the LAN link.
 
 When a page already exists and only one panel needs to change, do not rewrite the whole page. Take the source draft from the HTML's `#am-source`, replace only the matching `##` section, and overwrite the page in place:
 
 ````bash
-node "${CLAUDE_SKILL_DIR}/scripts/am.mjs" patch "<PLAN_DIR>/answer-me-with-html/topic.html" --panel "Panel title" <<'AM_EOF'
+node "${CLAUDE_SKILL_DIR}/scripts/am.mjs" patch "<PLAN_DIR>/answer-me-with-html/topic.html" --lan --panel "Panel title" <<'AM_EOF'
 ## A Panel title
 New content
 AM_EOF
