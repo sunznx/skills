@@ -1,7 +1,7 @@
 import { createDecisionTree } from './tree.mjs';
 import { createIdeaSheet } from './ideas.mjs';
 import { chapters, displayAnswer } from './topics.mjs';
-import { publicError, assistantConnection } from './presentation.mjs';
+import { publicError, assistantConnection, reviewComparison } from './presentation.mjs';
 import {
   canRephrase,
   isDeferred,
@@ -893,11 +893,11 @@ function showPicker() {
   title.id = 'review-heading';
   picker.replaceChildren(title);
   if (!host) {
-    picker.append(el('p', '无法自动识别。确认后会排除当前助手，再查找本机的其他 AI。'));
+    picker.append(el('p', '无法自动识别。请先确认主持访谈的助手，查漏将另开会话。'));
     for (const tool of [...Object.keys(toolNames), ...(reviewer.discovered || [])])
       picker.append(button(toolNames[tool] ?? tool, () => reviewAction('host', { host: tool })));
   } else {
-    picker.append(el('p', '已排除当前助手 ' + (toolNames[host] ?? host) + '。只查一次，最多补问三题。'));
+    picker.append(el('p', '当前助手为 ' + (toolNames[host] ?? host) + '。查漏另开会话，最多补问三题。'));
     if (reviewer.explicitHost)
       picker.append(button('当前助手不是 ' + (toolNames[host] ?? host) + '？改选', () => reviewAction('rehost')));
     if (invalidated) picker.append(el('p', '原选择已失效，请重新选择。', 'review-warning'));
@@ -905,6 +905,10 @@ function showPicker() {
     const form = el('form'), submit = el('button', '确认并查漏', 'primary');
     const hint = el('small', '', 'review-warning');
     const remember = el('input');
+    const reuse = el('label', undefined, 'review-reuse');
+    const comparison = name => reviewComparison(reviewer.hostModel, name);
+    const differentFamily = name => comparison(name) === 'different_families';
+    const rank = o => !o.ready ? 3 : o.models?.some(differentFamily) ? 0 : o.tool === host ? 2 : 1;
     remember.type = 'checkbox';
     remember.checked = true;
     // The default sends no model name; a listed or typed one is passed on as is.
@@ -918,17 +922,35 @@ function showPicker() {
     const custom = el('label', '模型名', 'review-model');
     custom.append(typed);
     custom.hidden = true;
+    const effortField = el('label', '思考强度', 'review-model');
+    const effort = el('select');
+    effortField.append(effort);
+    const labels = { none:'关闭', minimal:'极低', low:'低', medium:'中', high:'高', xhigh:'很高', max:'最大', ultra:'超高' };
     let selected;
     const chosenModel = () => models.value === OTHER_MODEL ? typed.value.trim() : models.value;
     const update = () => {
       const model = chosenModel();
+      const rows = options.find(o => o.tool === selected)?.efforts;
+      const levels = rows?.find(r => r.model === '*' || r.model === (models.value === '' ? 'default' : model))?.levels ?? [];
+      effort.replaceChildren(new Option('工具默认', ''),
+        ...levels.map(value => new Option(labels[value] + '（' + value + '）', value)));
+      effort.disabled = !levels.length;
+      effortField.hidden = !levels.length;
       custom.hidden = models.value !== OTHER_MODEL;
-      const same = model !== '' && model.toLowerCase() === reviewer.hostModel?.toLowerCase();
-      hint.textContent = same ? '与当前助手模型相同，请改选。' : '';
-      submit.disabled = !selected || same ||
+      const relation = comparison(model);
+      const sameHost = selected === host;
+      const gapOnly = sameHost || relation === 'same_label';
+      reuse.hidden = gapOnly;
+      hint.textContent = !selected ? '' : ({
+        same_label: '模型名称相同，新会话也可能有相同盲区。',
+        unknown: '无法确认是否与主持助手使用同一模型。',
+        different_labels: '模型名称不同，仍可能有相同盲区。',
+        different_families: '按名称判断，来自不同模型家族。'
+      })[relation] + (gapOnly ? '仅用于本次查漏。' : '');
+      submit.disabled = !selected ||
         (models.value === OTHER_MODEL && !/^[a-zA-Z0-9][a-zA-Z0-9._:+/-]{0,95}$/.test(model));
     };
-    for (const option of [...options].sort((a, b) => Number(b.ready) - Number(a.ready))) {
+    for (const option of [...options].sort((a, b) => rank(a) - rank(b))) {
       const label = el('label', undefined, 'review-option');
       const radio = el('input');
       radio.type = 'radio';
@@ -939,12 +961,14 @@ function showPicker() {
         selected = option.tool;
         models.disabled = false;
         models.replaceChildren(new Option('默认（' + (toolNames[selected] ?? selected) + ' 自己选）', ''),
-          ...(option.models ?? []).map(name => new Option(name, name)),
+          ...(option.models ?? []).map(name => new Option(name + (differentFamily(name) ? ' · 推荐' : ''), name)),
           new Option('其他（自己填）', OTHER_MODEL));
         typed.value = '';
         update();
       });
       label.append(radio, el('span', toolNames[option.tool] ?? option.tool), el('small',
+        option.ready && option.tool === host ? '当前工具 · 新会话' :
+        option.ready && option.models?.some(differentFamily) ? '可选不同家族模型' :
         option.needsKey ? '需配置 DEEPSEEK_API_KEY' :
         option.acp || option.onUse ? '选用时检查只读权限' :
         option.detection === 'registered' ? '已登记 · 未开启只读查漏' :
@@ -965,29 +989,35 @@ function showPicker() {
       });
       typed.addEventListener('input', update);
       field.append(models);
-      const reuse = el('label', undefined, 'review-reuse');
       reuse.append(remember, '本次需求后续审查沿用此选择');
-      form.append(field, custom, hint, reuse,
+      form.append(field, custom, effortField, hint, reuse,
         el('p', '会把脱敏后的需求与已提交回答交给所选 AI，只读审查可能消耗额度。'), submit);
       update();
       form.addEventListener('submit', event => {
         event.preventDefault();
         if (!submit.disabled) reviewAction('choose', {
-          tool: selected, model: chosenModel(), remember: remember.checked
+          tool: selected, model: chosenModel(), effort: effort.value, remember: !reuse.hidden && remember.checked
         });
       });
     } else picker.append(el('p', '没有可用的只读审查者。请检查登录和只读权限后重新检测，或跳过。'));
     picker.append(button('重新检测', () => reviewAction('refresh')));
   }
-  picker.append(button('跳过查漏，回到保存', () => gapAction('skip')));
+  picker.append(button('跳过查漏，继续整理', () => gapAction('skip')));
   picker.showModal();
 }
 function renderWaiting() {
   card.append(el('p', `第 ${state.current_round} 轮 · 已提交`, 'k'));
+  if (!planRequested && (gapCheck === 'choice' || (!gapCheck && saveOffered() && state.core_ideas?.proposed?.length))) {
+    card.append(el('h2', '要开新会话查漏吗？', 'q'),
+      el('p', '查漏只看已提交的回答，最多补问一轮。之后再一起确认核心想法。', 'w'),
+      button('直接整理核心想法', () => gapAction('skip'), true),
+      button('新会话查漏', () => gapAction('start')));
+    return;
+  }
   if (gapCheck === 'checking') {
     if (reviewer?.stage === 'pick') {
       card.append(button('选择查漏助手', showPicker, true),
-        button('跳过查漏，回到保存', () => gapAction('skip')));
+        button('跳过查漏，继续整理', () => gapAction('skip')));
       return;
     }
     if (reviewer?.stage === 'failed') {
@@ -998,23 +1028,24 @@ function renderWaiting() {
         cli_changed: '程序已更新或位置变化，请重新核对。'
       }[reviewer.reason] ?? '没有收到完整的只读答复。';
       card.append(el('p', (toolNames[reviewer.tool] ?? reviewer.tool) + ' 查漏未完成。' + explanation, 'w'),
-        button('跳过查漏，回到保存', () => gapAction('skip')));
+        button('跳过查漏，继续整理', () => gapAction('skip')));
       return;
     }
     const heading = {
       discover: '等待当前助手检测本机 AI…', chosen: '正在核对选择…',
-      ready: '等待当前助手提交脱敏材料…', running: '正在独立查漏…', reviewed: '正在核实查漏意见…'
+      ready: '等待当前助手提交脱敏材料…', running: '正在用新会话查漏…', reviewed: '正在核实查漏意见…'
     }[reviewer?.stage];
     waitingHeader(heading || '正在查漏…', reviewer?.tool ? (toolNames[reviewer.tool] ?? reviewer.tool) : '最多补问一轮');
     const back = el('div');
     if (['chosen', 'ready'].includes(reviewer?.stage))
       back.append(button('改选', () => reviewAction('refresh')), '　');
-    back.append(button('跳过查漏，回到保存', () => gapAction('skip')));
+    back.append(button('跳过查漏，继续整理', () => gapAction('skip')));
     if (!isSleeping()) card.append(' · ');
     card.append(elapsedLine(waitingSince), back);
     return;
   }
-  waitingHeader(planRequested ? '正在准备保存…' : '正在想下一轮的问题…', '生长中');
+  waitingHeader(planRequested ? '正在准备保存…' :
+    ['clear', 'skipped', 'unavailable', 'asked'].includes(gapCheck) ? '正在整理核心想法…' : '正在想下一轮的问题…', '生长中');
   card.append(elapsedLine(waitingSince), el('p', '可以点树上的题目回看或修改。', 'w'));
   if (assistantDisplay === 'connected') {
     const late = el(
@@ -1028,12 +1059,11 @@ function renderWaiting() {
   }
   if (saveOffered()) {
     const hasIdeas = !planRequested && state.core_ideas?.proposed?.length;
-    const openIdeas = () => ideaSheet.open(state, detail => docAction('save', detail),
-      !gapCheck ? () => gapAction('start') : null);
+    const openIdeas = () => ideaSheet.open(state, detail => docAction('save', detail));
     const outcome = {
       clear: '查漏结束，没有需要补问的决定',
       asked: '本次补问已结束',
-      unavailable: '独立查漏未完成，仍可保存',
+      unavailable: '查漏未完成，仍可保存',
       skipped: '已跳过查漏',
       stale: '回答有变动，原查漏结果已失效'
     }[gapCheck];
@@ -1050,7 +1080,7 @@ function renderWaiting() {
     }
     if (!planRequested && !gapCheck) {
       const check = button('AI 查漏一次', () => gapAction('start'));
-      check.title = '请另一位 AI 检查已提交的回答，最多补问一轮';
+      check.title = '用新会话检查已提交的回答，最多补问一轮';
       card.append(check);
     }
   }
@@ -1276,7 +1306,7 @@ function render() {
         work.hidden = !work.textContent;
         header.append(work);
       } else renderWaiting();
-      if (!planRequested && gapCheck !== 'checking' && !review.length && !saveOffered()) {
+      if (!planRequested && !['choice','checking'].includes(gapCheck) && !review.length && !saveOffered()) {
         const plan = button('够了，先出方案', openPlanConfirmation);
         plan.id = 'request-plan';
         card.append(plan);
@@ -2217,6 +2247,11 @@ async function refresh(force = false) {
       : false;
   if (changed) {
     const old = state;
+    // Another tab may have submitted the question still open here. Retire its
+    // editor before rendering the final offer, without closing a user-opened history view.
+    const submittedElsewhere = dialog.open && noteMode === 'edit' && noteId &&
+      old?.nodes.some(n => n.id === noteId && n.status === 'pending') &&
+      next.nodes.some(n => n.id === noteId && n.status === 'answered');
     const invalidated = new Set();
     for (const n of next.nodes) {
       const previous = old?.nodes.find(p => p.id === n.id);
@@ -2247,6 +2282,7 @@ async function refresh(force = false) {
       waitingSince = null;
     }
     state = next;
+    if (submittedElsewhere) closeNote();
     if (!old) restoreDrafts();
     else if (state.schema_version === 2) saveDrafts();
   }

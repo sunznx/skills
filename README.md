@@ -123,4 +123,5 @@ $sync-skills 更新 agent-messaging 删除某个功能
 | Plugin | Marketplace | 外部来源 | Clients | 安装后命令 |
 | --- | --- | --- | --- | --- |
 | `planning-with-files` | `planning-with-files` | codex: [OthmanAdi/planning-with-files](https://github.com/OthmanAdi/planning-with-files)<br>claude: [OthmanAdi/planning-with-files](https://github.com/OthmanAdi/planning-with-files) | codex, claude | — |
+| `stop-that-shit` | `stop-that-shit` | codex: [lennney/stop-that-shit](https://github.com/lennney/stop-that-shit)<br>claude: [lennney/stop-that-shit](https://github.com/lennney/stop-that-shit) | codex, claude | — |
 <!-- skill-catalog:end -->

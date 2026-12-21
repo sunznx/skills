@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changeReviewer, requestKey } from '../scripts/review-choice.mjs';
+import { changeReviewer, requestKey, reviewPreference } from '../scripts/review-choice.mjs';
+import { runAgent, singleArgs } from '../vendor/grow-loop/src/run-agent.mjs';
+import { localReviewDecision } from '../vendor/grow-loop/src/reviewer.mjs';
+import { reviewComparison } from '../assets/presentation.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,7 +64,7 @@ test('an empty model keeps the reviewer default and the call then omits --model'
   const choose = model => browser(pick(), { action: 'choose', tool: 'codex', model });
   assert.equal(choose('').model, DEFAULT_MODEL);
   assert.equal(choose('gpt-6.3-astra').model, 'gpt-6.3-astra');
-  assert.throws(() => choose('Gemini-3'), /相同/);
+  assert.equal(choose('Gemini-3').remember, false);
   assert.throws(() => choose('two words'), /留空/);
   for (const tool of ['claude', 'codex']) {
     assert.ok(!invocation(tool, DEFAULT_MODEL).includes('--model'));
@@ -69,6 +72,46 @@ test('an empty model keeps the reviewer default and the call then omits --model'
     assert.equal(args[args.indexOf('--model') + 1], 'sonnet');
   }
   assert.equal(invocation('codex', DEFAULT_MODEL).at(-1), '-');
+});
+
+test('same-host and same-model checks are fresh, advisory and never exported as a reviewer', async () => {
+  const catalog = host({stage:'discover',ticket:'t'}, { action:'catalog',host:'codex',hostModel:'gpt-a',
+    options:['codex','claude'].map(tool=>({tool,readOnly:true,authorized:true}))});
+  const choose=(tool,model)=>browser({...catalog,ticket:'t'}, {action:'choose',tool,model,remember:true});
+  for(const [tool,model] of [['codex','gpt-a'],['codex','gpt-b'],['codex',''],['claude','GPT-A']]){
+    const choice=choose(tool,model);
+    assert.equal(choice.remember,false);
+    assert.equal(reviewPreference({...choice,remember:true,stage:'reviewed'},'s'),null);
+  }
+  assert.equal(choose('claude','sonnet').remember,true);
+  assert.equal(reviewComparison('gpt-a','sonnet'),'different_families');
+  assert.equal(reviewComparison('gpt-a','default'),'unknown');
+  assert.equal(reviewComparison('gpt-a','other'),'different_labels');
+  const reviewer={tool:'claude',adapter:'claude',auth_status:'verified_by_cli',adapter_read_only:true};
+  const args={reviewer:'claude',reviewerModel:'gpt-a',request:'r'};
+  const decide=extra=>localReviewDecision({tool:'codex',model:'GPT-A'},[reviewer],{...args,...extra},'local');
+  assert.equal(decide({}).reason,'same_model');
+  assert.equal(decide({purpose:'gap'}).selection.model_comparison,'same_label');
+  await assert.rejects(runAgent({role:'gap',tool:'codex',prompt:'test',resumeSessionId:'existing'}),{code:'cli_permission'});
+});
+
+test('effort follows the selected model, native arguments and opt-in handoff only', () => {
+  const catalog = host({stage:'discover',ticket:'t'}, { action:'catalog',host:'agy',options:[
+    {tool:'codex',readOnly:true,authorized:true,models:['first','second'],efforts:[
+      {model:'first',levels:['high','ultra','invalid']},{model:'second',levels:['high']}]}
+  ]});
+  const select=(model,effort)=>browser({...catalog,ticket:'t'},{action:'choose',tool:'codex',model,effort,remember:true});
+  const choice=select('first','ultra');
+  assert.equal(choice.effort,'ultra');
+  assert.equal(select('','high').effort,'high');
+  for (const model of ['second','','custom']) assert.throws(()=>select(model,'ultra'),/思考强度/);
+  assert.throws(()=>select('first','invalid'),/思考强度/);
+  assert.equal(reviewPreference({...choice,stage:'reviewed'},'s').effort,'ultra');
+  assert.equal(reviewPreference({...choice,stage:'reviewed',remember:false},'s'),null);
+  assert.ok(singleArgs('codex','first',null,'gap',choice.effort).includes('model_reasoning_effort="ultra"'));
+  for (const tool of ['claude','agy']) assert.deepEqual(singleArgs(tool,'default',null,'gap','high').slice(-2),['--effort','high']);
+  assert.throws(()=>singleArgs('grok','default',null,'gap','high'),/思考强度/);
+  assert.ok(!singleArgs('codex','default').some(a=>a.includes('reasoning_effort')));
 });
 
 test('reviewer --run sends one ACP prompt and removes its private folder on success and failure', async t => {

@@ -25,7 +25,7 @@
       "source": "tt-a1i/archify",
       "url": "https://github.com/tt-a1i/archify.git",
       "path": "archify/SKILL.md",
-      "base_tree": "daf4c4b8f234956f3fe267b5063780040e1e1c00"
+      "base_tree": "d30c4c1501229edfcdd598c1d9f96044c2c4e65e"
     },
     {
       "name": "background-agent-jobs",
@@ -90,7 +90,7 @@
       "source": "cathrynlavery/diagram-design",
       "url": "https://github.com/cathrynlavery/diagram-design.git",
       "path": "skills/diagram-design/SKILL.md",
-      "base_tree": "e310ac9ff4e3ebc4bbf9c3be9d974105df9e71ba"
+      "base_tree": "777bc461ae5ca0162dd9e59c18132eef073acb95"
     },
     {
       "name": "documd-visuals",
@@ -152,7 +152,7 @@
       "source": "Trunks820/grow-me",
       "url": "https://github.com/Trunks820/grow-me.git",
       "path": "SKILL.md",
-      "base_tree": "3aa49c228a70ca69c41a9adeec63577584778ed4"
+      "base_tree": "78b6d7b93ab8e8bcb0f36efde4cf340349a077e0"
     },
     {
       "name": "handoff",
@@ -246,7 +246,7 @@
       "source": "jackwener/opencli",
       "url": "https://github.com/jackwener/opencli.git",
       "path": "skills/opencli-adapter-author/SKILL.md",
-      "base_tree": "1b37c9e4b3cf82f647187d65b497849931d32e82"
+      "base_tree": "1042112ecd3e7aa218ca494c93b54232a78d02a5"
     },
     {
       "name": "opencli-autofix",
@@ -260,7 +260,7 @@
       "source": "jackwener/opencli",
       "url": "https://github.com/jackwener/opencli.git",
       "path": "skills/opencli-browser/SKILL.md",
-      "base_tree": "f752c8f5702d3213fbf440ef62373c10a362d4fe"
+      "base_tree": "ec1070f629941434803458e68f6cfec069c5ede3"
     },
     {
       "name": "opencli-usage",
@@ -274,7 +274,7 @@
       "source": "OthmanAdi/planning-with-files",
       "url": "https://github.com/OthmanAdi/planning-with-files.git",
       "path": ".agents/skills/planning-with-files/SKILL.md",
-      "base_tree": "03bc786134d26f23f6c34cf85e8622554bc94a85",
+      "base_tree": "644e641dc01406dcbf04b2e4f7eb488212f77af1",
       "deploy": false
     },
     {
@@ -329,7 +329,7 @@
       "url": "https://github.com/mattpocock/skills.git",
       "path": "skills/engineering/setup-matt-pocock-skills/SKILL.md",
       "ref": "main",
-      "base_tree": "0b4c5caae7759a359178e2958ee89643864ab5c1"
+      "base_tree": "6127a96e3b4cb8bdb3a5f088d3a549c20863c3e0"
     },
     {
       "name": "sharpen",
@@ -528,6 +528,17 @@
       ],
       "source": "OthmanAdi/planning-with-files",
       "url": "https://github.com/OthmanAdi/planning-with-files.git"
+    },
+    {
+      "name": "stop-that-shit",
+      "marketplace": "stop-that-shit",
+      "clients": [
+        "codex",
+        "claude"
+      ],
+      "source": "lennney/stop-that-shit",
+      "url": "https://github.com/lennney/stop-that-shit.git",
+      "ref": "0.3.0"
     }
   ]
 }
