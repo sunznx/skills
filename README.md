@@ -76,6 +76,7 @@ $sync-skills 更新 agent-messaging 删除某个功能
 | `lark-doc` | [larksuite/cli](https://github.com/larksuite/cli) | `skills/lark-doc/SKILL.md` | 三方合并 |
 | `lark-shared` | [larksuite/cli](https://github.com/larksuite/cli) | `skills/lark-shared/SKILL.md` | 三方合并 |
 | `meegle` | [larksuite/meegle-cli](https://github.com/larksuite/meegle-cli) | `skills/meegle/SKILL.md` | 三方合并 |
+| `no-comments` | [cursor/plugins](https://github.com/cursor/plugins) | `pstack/skills/no-comments/SKILL.md` | 三方合并 |
 | `no-prose` | [cursor/plugins](https://github.com/cursor/plugins) | `pstack/skills/no-prose/SKILL.md` | 三方合并 |
 | `obsidian-simple-mind-map` | 本地维护，暂无外部 Git 来源 | — | 本地维护 |
 | `opencli-adapter-author` | [jackwener/opencli](https://github.com/jackwener/opencli) | `skills/opencli-adapter-author/SKILL.md` | 三方合并 |

@@ -244,6 +244,13 @@
       "base_tree": "590804b32a4b134a7d275ca0ade044c3f1f564c5"
     },
     {
+      "name": "no-comments",
+      "source": "cursor/plugins",
+      "url": "https://github.com/cursor/plugins.git",
+      "path": "pstack/skills/no-comments/SKILL.md",
+      "base_tree": "6708dc37f8e2695b0063a60e06dcdc451eed5355"
+    },
+    {
       "name": "no-prose",
       "source": "cursor/plugins",
       "url": "https://github.com/cursor/plugins.git",
