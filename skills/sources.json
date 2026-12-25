@@ -237,6 +237,13 @@
       "base_tree": "590804b32a4b134a7d275ca0ade044c3f1f564c5"
     },
     {
+      "name": "no-prose",
+      "source": "cursor/plugins",
+      "url": "https://github.com/cursor/plugins.git",
+      "path": "pstack/skills/no-prose/SKILL.md",
+      "base_tree": "221bc2aea0566c0fdea2d75e7c393d502c81f223"
+    },
+    {
       "name": "obsidian-simple-mind-map",
       "managed": false,
       "note": "本地维护，暂无外部 Git 来源"
